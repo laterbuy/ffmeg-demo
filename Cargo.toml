@@ -1,0 +1,19 @@
+[package]
+name = "ffmpeg-demo"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[dependencies]
+ffmpeg-next = "8.1.0"
+ffmpeg-sys-next = "8.1.0"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
+] }

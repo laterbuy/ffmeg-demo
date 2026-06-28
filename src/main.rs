@@ -1,0 +1,136 @@
+mod capture;
+mod d3d11;
+mod gpu_convert;
+mod hw_encode;
+mod pipeline;
+
+use std::env;
+use std::path::PathBuf;
+
+use capture::{CaptureConfig, CaptureTarget};
+use ffmpeg_next as ffmpeg;
+use pipeline::{CapturePipeline, PipelineConfig};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ffmpeg::init()?;
+    ffmpeg::log::set_level(ffmpeg::log::Level::Info);
+
+    let (capture, output, max_frames) = parse_args()?;
+    eprintln!("[capture] {}", capture.describe());
+
+    let config = PipelineConfig {
+        capture,
+        output: output.clone(),
+        max_frames: Some(max_frames),
+        codec_name: None,
+    };
+
+    let mut pipeline = CapturePipeline::new(config)?;
+    println!("Filter graph:\n{}", pipeline.filter_dump());
+
+    let written = pipeline.run()?;
+    println!("已编码 {written} 帧到 {}", output.display());
+    Ok(())
+}
+
+fn parse_args() -> Result<(CaptureConfig, PathBuf, u64), String> {
+    let args: Vec<String> = env::args().collect();
+    let mut monitor: Option<u32> = Some(0);
+    let mut hwnd: Option<u64> = None;
+    let mut max_framerate = 30u32;
+    let mut max_frames = 60u64;
+    let mut output = PathBuf::from("output.h264");
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--monitor" | "-m" => {
+                monitor = Some(parse_u32(&args, &mut i, "monitor")?);
+            }
+            "--hwnd" => {
+                hwnd = Some(parse_hwnd(&next_arg(&args, &mut i, "hwnd")?)?);
+                monitor = None;
+            }
+            "--fps" | "-f" => {
+                max_framerate = parse_u32(&args, &mut i, "fps")?;
+            }
+            "--frames" | "-n" => {
+                max_frames = parse_u64(&args, &mut i, "frames")?;
+            }
+            "--output" | "-o" => {
+                output = PathBuf::from(next_arg(&args, &mut i, "output")?);
+            }
+            "--help" | "-h" => {
+                print_help();
+                std::process::exit(0);
+            }
+            other => return Err(format!("未知参数: {other}（使用 --help 查看用法）")),
+        }
+        i += 1;
+    }
+
+    let target = if let Some(h) = hwnd {
+        CaptureTarget::Window(h)
+    } else {
+        CaptureTarget::Monitor(monitor.unwrap_or(0))
+    };
+
+    let capture = CaptureConfig {
+        target,
+        max_framerate,
+    };
+
+    Ok((capture, output, max_frames))
+}
+
+fn next_arg(args: &[String], i: &mut usize, name: &str) -> Result<String, String> {
+    *i += 1;
+    args.get(*i)
+        .cloned()
+        .ok_or_else(|| format!("--{name} 需要参数"))
+}
+
+fn parse_u32(args: &[String], i: &mut usize, name: &str) -> Result<u32, String> {
+    next_arg(args, i, name)?
+        .parse()
+        .map_err(|_| format!("--{name} 需要无符号整数"))
+}
+
+fn parse_u64(args: &[String], i: &mut usize, name: &str) -> Result<u64, String> {
+    next_arg(args, i, name)?
+        .parse()
+        .map_err(|_| format!("--{name} 需要无符号整数"))
+}
+
+fn parse_hwnd(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).map_err(|_| format!("无效 hwnd: {s}"))
+    } else {
+        s.parse::<u64>()
+            .map_err(|_| format!("无效 hwnd: {s}（可用十进制或 0x 前缀）"))
+    }
+}
+
+fn print_help() {
+    eprintln!(
+        r#"用法: ffmpeg-demo [选项]
+
+零拷贝：gfxcapture → BGRA→NV12 → H.264 裸流
+
+采集目标（默认：显示器 0）:
+  -m, --monitor IDX       捕获显示器索引
+      --hwnd HANDLE       捕获窗口（HWND，十进制或 0x 十六进制）
+
+其它:
+  -f, --fps N             最大采集帧率（默认 30）
+  -n, --frames N          编码帧数（默认 60）
+  -o, --output PATH       输出 .h264 路径（默认 output.h264）
+  -h, --help              显示帮助
+
+示例:
+  ffmpeg-demo --hwnd 0x123456
+  ffmpeg-demo --hwnd 0x123456 -f 60 -n 300 -o window.h264
+"#
+    );
+}

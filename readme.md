@@ -30,7 +30,7 @@ ffplay -f h264 output.h264
 ```
 gfxcapture（显示器 / HWND 窗口）→ d3d11 BGRA
   → SharedBgraBridge → BGRA→NV12（VideoProcessor | GPU shader）
-  → h264_amf / h264_mf / h264_nvenc
+  → h264_amf / h264_nvenc / h264_mf（按采集 GPU 自动选择）
   → output.h264
 ```
 

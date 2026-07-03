@@ -9,11 +9,11 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, ID3D11Device, ID3D11VideoDevice,
 };
-use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice};
 
 use super::error::D3d11Error;
 use super::frame::AVBufferRefGuard;
+use super::vendor::GpuVendor;
 
 /// 与 FFmpeg `AVD3D11VADeviceContext` 前缀字段对齐（device + context）。
 #[repr(C)]
@@ -155,5 +155,34 @@ impl D3d11Device {
 
     pub fn device_ref_ptr(&self) -> *mut sys::AVBufferRef {
         self.hw_device_ref.ptr
+    }
+
+    /// 采集 / VPP 设备所在 GPU 厂商与适配器描述。
+    pub fn adapter_info(&self) -> Result<(GpuVendor, String), D3d11Error> {
+        unsafe {
+            let d3d_device = ID3D11Device::from_raw(self.device.as_ptr() as *mut _);
+            let dxgi: IDXGIDevice = d3d_device
+                .cast()
+                .map_err(|e| D3d11Error::Hresult(format!("IDXGIDevice: {e}")))?;
+            let adapter: IDXGIAdapter = dxgi
+                .GetAdapter()
+                .map_err(|e| D3d11Error::Hresult(format!("GetAdapter: {e}")))?;
+
+            let desc = adapter
+                .GetDesc()
+                .map_err(|e| D3d11Error::Hresult(format!("GetDesc: {e}")))?;
+
+            std::mem::forget(d3d_device);
+
+            let name = String::from_utf16_lossy(
+                &desc
+                    .Description
+                    .iter()
+                    .take_while(|&&c| c != 0)
+                    .copied()
+                    .collect::<Vec<_>>(),
+            );
+            Ok((GpuVendor::from_vendor_id(desc.VendorId), name))
+        }
     }
 }

@@ -15,14 +15,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ffmpeg::init()?;
     ffmpeg::log::set_level(ffmpeg::log::Level::Info);
 
-    let (capture, output, max_frames) = parse_args()?;
+    let (capture, output, max_frames, codec_name) = parse_args()?;
     eprintln!("[capture] {}", capture.describe());
 
     let config = PipelineConfig {
         capture,
         output: output.clone(),
         max_frames: Some(max_frames),
-        codec_name: None,
+        codec_name,
     };
 
     let mut pipeline = CapturePipeline::new(config)?;
@@ -33,13 +33,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn parse_args() -> Result<(CaptureConfig, PathBuf, u64), String> {
+fn parse_args() -> Result<(CaptureConfig, PathBuf, u64, Option<String>), String> {
     let args: Vec<String> = env::args().collect();
     let mut monitor: Option<u32> = Some(0);
     let mut hwnd: Option<u64> = None;
     let mut max_framerate = 30u32;
     let mut max_frames = 60u64;
     let mut output = PathBuf::from("output.h264");
+    let mut codec_name: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -59,6 +60,9 @@ fn parse_args() -> Result<(CaptureConfig, PathBuf, u64), String> {
             }
             "--output" | "-o" => {
                 output = PathBuf::from(next_arg(&args, &mut i, "output")?);
+            }
+            "--codec" | "-c" => {
+                codec_name = Some(next_arg(&args, &mut i, "codec")?);
             }
             "--help" | "-h" => {
                 print_help();
@@ -80,7 +84,7 @@ fn parse_args() -> Result<(CaptureConfig, PathBuf, u64), String> {
         max_framerate,
     };
 
-    Ok((capture, output, max_frames))
+    Ok((capture, output, max_frames, codec_name))
 }
 
 fn next_arg(args: &[String], i: &mut usize, name: &str) -> Result<String, String> {
@@ -126,7 +130,13 @@ fn print_help() {
   -f, --fps N             最大采集帧率（默认 30）
   -n, --frames N          编码帧数（默认 60）
   -o, --output PATH       输出 .h264 路径（默认 output.h264）
+  -c, --codec NAME        指定编码器：amf / nvenc / mf（默认按 GPU 自动选择）
   -h, --help              显示帮助
+
+编码器（d3d11/NV12 零拷贝）:
+  AMD     → h264_amf
+  NVIDIA  → h264_nvenc
+  Intel   → h264_mf
 
 示例:
   ffmpeg-demo --hwnd 0x123456

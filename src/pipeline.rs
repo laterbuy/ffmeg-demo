@@ -6,7 +6,7 @@ use ffmpeg::{filter, frame};
 use crate::capture::CaptureConfig;
 use crate::d3d11::{D3d11Device, D3d11Frame};
 use crate::gpu_convert::{ConvertError, D3d11BgraToNv12};
-use crate::hw_encode::{find_hw_encoder_name, HwVideoEncoder};
+use crate::hw_encode::HwVideoEncoder;
 
 struct FilterGraph {
     graph: filter::Graph,
@@ -87,7 +87,11 @@ impl CapturePipeline {
                 if hw_frames.is_null() {
                     return Err(ffmpeg::Error::InvalidData.into());
                 }
-                self.device = Some(unsafe { D3d11Device::from_hw_frames_ctx(hw_frames)? });
+                let device = unsafe { D3d11Device::from_hw_frames_ctx(hw_frames)? };
+                if let Ok((vendor, name)) = device.adapter_info() {
+                    eprintln!("[d3d11] capture GPU: {name} ({})", vendor.label());
+                }
+                self.device = Some(device);
             }
 
             let device = self.device.as_ref().unwrap();
@@ -113,22 +117,20 @@ impl CapturePipeline {
 
             if self.encoder.is_none() {
                 let (enc_w, enc_h) = enc_size;
-                let codec_name = self
-                    .config
-                    .codec_name
-                    .clone()
-                    .or_else(|| find_hw_encoder_name().map(str::to_string))
-                    .ok_or(ffmpeg::Error::InvalidData)?;
                 let hw_frames = hw_frames_for_encoder.ok_or(ffmpeg::Error::InvalidData)?;
-                eprintln!("使用编码器: {codec_name} (d3d11/nv12 硬编 {enc_w}x{enc_h})");
-                self.encoder = Some(HwVideoEncoder::open(
+                let (vendor, _) = device.adapter_info()?;
+                let override_codec = self.config.codec_name.as_deref();
+                let (encoder, codec_name) = HwVideoEncoder::open_auto(
                     &self.config.output,
                     hw_frames,
                     enc_w,
                     enc_h,
                     self.config.capture.max_framerate,
-                    &codec_name,
-                )?);
+                    vendor,
+                    override_codec,
+                )?;
+                eprintln!("使用编码器: {codec_name} (d3d11/nv12 硬编 {enc_w}x{enc_h})");
+                self.encoder = Some(encoder);
             }
 
             self.encoder.as_mut().unwrap().encode_frame(nv12)?;

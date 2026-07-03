@@ -1,6 +1,8 @@
+pub mod api;
 pub mod capture;
 pub mod encode;
 pub mod pipeline;
+pub mod sources;
 
 #[cfg(windows)]
 pub mod d3d11;
@@ -8,4 +10,4 @@ pub mod d3d11;
 pub mod gpu_convert;
 
 #[cfg(target_os = "linux")]
-pub mod x11;
+mod x11;

@@ -69,7 +69,7 @@ pub fn align_nv12_size(width: u32, height: u32) -> (u32, u32) {
 }
 
 /// 在 VPP device 上创建 NV12/YUV420 硬件帧池。
-pub unsafe fn create_nv12_pool(
+pub(crate) unsafe fn create_nv12_pool(
     device: &D3d11Device,
     width: u32,
     height: u32,

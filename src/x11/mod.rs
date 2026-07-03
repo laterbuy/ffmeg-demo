@@ -1,4 +1,4 @@
-//! X11 辅助：XRandR 显示器枚举、窗口列表（供采集与 list_windows 示例）。
+//! X11 内部实现：XRandR 显示器与窗口枚举。
 
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, MapState};

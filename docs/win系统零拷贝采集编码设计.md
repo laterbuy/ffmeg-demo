@@ -64,10 +64,10 @@ FFmpeg 8.x **gfxcapture** 滤镜，底层为 **Windows Graphics.Capture (WGC)**�
 | 显示器 | `--monitor N`（默认 0） | `monitor_idx=N` |
 | 窗口 | `--hwnd 0x...` | `hwnd=...` |
 
-窗口 HWND 可通过辅助工具获取：
+窗口 ID 可通过 `--list-sources` 获取：
 
 ```powershell
-cargo run --example list_windows
+cargo run -- --list-sources
 cargo run -- --hwnd 0x860BF0
 ```
 
@@ -247,7 +247,7 @@ src/
     ├── vpp.rs                  # VideoProcessor + probe_blt
     └── shader_bgra_to_nv12.rs  # shader 回退路径
 
-examples/list_windows.rs        # 枚举窗口 HWND
+sources/                        # list_sources() 枚举显示器与窗口
 build.rs                        # 复制 FFmpeg DLL 到 target/
 ```
 
@@ -348,6 +348,7 @@ X11Capture (x11grab)          LinuxVideoEncoder
 | 模块 | 文件 | 职责 |
 |------|------|------|
 | 采集 | `capture/linux.rs` → `X11Capture` | 打开 x11grab，解码输出帧 |
+| 枚举 | `sources/` | `list_sources()` 列出显示器与窗口 |
 | 转换 | `pipeline/linux.rs` | swscale → YUV420P |
 | 编码 | `encode/linux.rs` → `LinuxVideoEncoder` | H.264 裸流 |
 
@@ -362,8 +363,8 @@ X11Capture (x11grab)          LinuxVideoEncoder
 列举显示器与窗口：
 
 ```bash
-cargo run --example list_windows
-cargo run --example list_windows -- :1
+cargo run -- --list-sources
+cargo run -- --list-sources --display :1
 ```
 
 ### 12.3 编码器回退

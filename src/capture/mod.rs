@@ -3,7 +3,7 @@ mod windows;
 #[cfg(target_os = "linux")]
 mod linux;
 
-/// 采集目标：整屏或指定窗口。
+/// 采集目标：显示器或指定窗口。
 #[derive(Debug, Clone)]
 pub enum CaptureTarget {
     Monitor(u32),

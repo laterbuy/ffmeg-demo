@@ -1,52 +1,54 @@
-use std::env;
+//! 采集 / 编码 CLI（原 ffmpeg-demo 主程序逻辑）。
+
 use std::path::PathBuf;
 
-use ffmpeg_demo::api::{
-    format_classified, init, list_all, CaptureOptions, Capturer, EncodeOptions, H264Encoder,
-    ListSourcesOptions, SourceKind, SourceRef,
-};
+use capture_encode::api::{format_classified, init, list_all, ListSourcesOptions};
 use ffmpeg_next as ffmpeg;
+#[cfg(target_os = "linux")]
+use capture_encode::api::{
+    CaptureOptions, Capturer, EncodeOptions, H264Encoder, SourceKind, SourceRef,
+};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     init()?;
     ffmpeg::log::set_level(ffmpeg::log::Level::Info);
 
-    if env::args().any(|a| a == "--list-sources" || a == "--list") {
-        return run_list_sources();
+    if args.iter().any(|a| a == "--list-sources" || a == "--list") {
+        return run_list_sources(args);
+    }
+
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print_help();
+        return Ok(());
     }
 
     #[cfg(windows)]
-    return run_windows_pipeline();
+    return run_windows_pipeline(args);
 
     #[cfg(target_os = "linux")]
     {
-        run_capture_encode()?;
+        run_capture_encode(args)?;
         Ok(())
     }
 }
 
-fn run_list_sources() -> Result<(), Box<dyn std::error::Error>> {
-    let opts = parse_list_sources_opts()?;
+fn run_list_sources(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let opts = parse_list_sources_opts(args)?;
     let sources = list_all(&opts)?;
     println!("{}", format_classified(&sources));
     Ok(())
 }
 
-fn parse_list_sources_opts() -> Result<ListSourcesOptions, String> {
-    let args: Vec<String> = env::args().collect();
+fn parse_list_sources_opts(args: &[String]) -> Result<ListSourcesOptions, String> {
     let mut opts = ListSourcesOptions::new();
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--list-sources" | "--list" => {}
             #[cfg(target_os = "linux")]
             "--display" | "-d" => {
                 i += 1;
-                opts = opts.display(
-                    args.get(i)
-                        .ok_or("--display 需要参数")?
-                        .clone(),
-                );
+                opts = opts.display(args.get(i).ok_or("--display 需要参数")?.clone());
             }
             "--help" | "-h" => {
                 print_help();
@@ -63,8 +65,8 @@ fn parse_list_sources_opts() -> Result<ListSourcesOptions, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_capture_encode() -> Result<(), Box<dyn std::error::Error>> {
-    let (source, output, max_frames, fps, display) = parse_run_args()?;
+fn run_capture_encode(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (source, output, max_frames, fps, display) = parse_run_args(args)?;
     eprintln!(
         "[capture] {} @ {}fps",
         match source.kind {
@@ -114,23 +116,22 @@ fn run_capture_encode() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(target_os = "linux")]
-fn parse_run_args() -> Result<(SourceRef, PathBuf, u64, u32, String), String> {
-    let args: Vec<String> = env::args().collect();
+fn parse_run_args(args: &[String]) -> Result<(SourceRef, PathBuf, u64, u32, String), String> {
     let mut monitor: Option<u32> = Some(0);
     let mut hwnd: Option<u64> = None;
     let mut max_framerate = 30u32;
     let mut max_frames = 60u64;
     let mut output = PathBuf::from("output.h264");
-    let mut display = env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+    let mut display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
 
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--list-sources" | "--list" => {
                 return Err("请单独使用 --list-sources".into());
             }
             "--monitor" | "-m" => {
-                monitor = Some(parse_u32(&args, &mut i, "monitor")?);
+                monitor = Some(parse_u32(args, &mut i, "monitor")?);
                 hwnd = None;
             }
             "--desktop" => {
@@ -138,20 +139,20 @@ fn parse_run_args() -> Result<(SourceRef, PathBuf, u64, u32, String), String> {
                 hwnd = None;
             }
             "--hwnd" => {
-                hwnd = Some(parse_hwnd(&next_arg(&args, &mut i, "hwnd")?)?);
+                hwnd = Some(parse_hwnd(&next_arg(args, &mut i, "hwnd")?)?);
                 monitor = None;
             }
             "--display" | "-d" => {
-                display = next_arg(&args, &mut i, "display")?;
+                display = next_arg(args, &mut i, "display")?;
             }
             "--fps" | "-f" => {
-                max_framerate = parse_u32(&args, &mut i, "fps")?;
+                max_framerate = parse_u32(args, &mut i, "fps")?;
             }
             "--frames" | "-n" => {
-                max_frames = parse_u64(&args, &mut i, "frames")?;
+                max_frames = parse_u64(args, &mut i, "frames")?;
             }
             "--output" | "-o" => {
-                output = PathBuf::from(next_arg(&args, &mut i, "output")?);
+                output = PathBuf::from(next_arg(args, &mut i, "output")?);
             }
             "--help" | "-h" => {
                 print_help();
@@ -172,11 +173,10 @@ fn parse_run_args() -> Result<(SourceRef, PathBuf, u64, u32, String), String> {
 }
 
 #[cfg(windows)]
-fn run_windows_pipeline() -> Result<(), Box<dyn std::error::Error>> {
-    use ffmpeg_demo::capture::{CaptureConfig, CaptureTarget};
-    use ffmpeg_demo::pipeline::{CapturePipeline, PipelineConfig};
+fn run_windows_pipeline(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use capture_encode::pipeline::{CapturePipeline, PipelineConfig};
 
-    let (capture, output, max_frames, codec_name) = parse_windows_args()?;
+    let (capture, output, max_frames, codec_name) = parse_windows_args(args)?;
     eprintln!("[capture] {}", capture.describe());
 
     let config = PipelineConfig {
@@ -195,9 +195,19 @@ fn run_windows_pipeline() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(windows)]
-fn parse_windows_args() -> Result<(ffmpeg_demo::capture::CaptureConfig, PathBuf, u64, Option<String>), String> {
-    use ffmpeg_demo::capture::{CaptureConfig, CaptureTarget};
-    let args: Vec<String> = env::args().collect();
+fn parse_windows_args(
+    args: &[String],
+) -> Result<
+    (
+        capture_encode::capture::CaptureConfig,
+        PathBuf,
+        u64,
+        Option<String>,
+    ),
+    String,
+> {
+    use capture_encode::capture::{CaptureConfig, CaptureTarget};
+
     let mut monitor: Option<u32> = Some(0);
     let mut hwnd: Option<u64> = None;
     let mut max_framerate = 30u32;
@@ -205,22 +215,22 @@ fn parse_windows_args() -> Result<(ffmpeg_demo::capture::CaptureConfig, PathBuf,
     let mut output = PathBuf::from("output.h264");
     let mut codec_name: Option<String> = None;
 
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--monitor" | "-m" => monitor = Some(parse_u32(&args, &mut i, "monitor")?),
+            "--monitor" | "-m" => monitor = Some(parse_u32(args, &mut i, "monitor")?),
             "--desktop" => {
                 monitor = Some(0);
                 hwnd = None;
             }
             "--hwnd" => {
-                hwnd = Some(parse_hwnd(&next_arg(&args, &mut i, "hwnd")?)?);
+                hwnd = Some(parse_hwnd(&next_arg(args, &mut i, "hwnd")?)?);
                 monitor = None;
             }
-            "--fps" | "-f" => max_framerate = parse_u32(&args, &mut i, "fps")?,
-            "--frames" | "-n" => max_frames = parse_u64(&args, &mut i, "frames")?,
-            "--output" | "-o" => output = PathBuf::from(next_arg(&args, &mut i, "output")?),
-            "--codec" | "-c" => codec_name = Some(next_arg(&args, &mut i, "codec")?),
+            "--fps" | "-f" => max_framerate = parse_u32(args, &mut i, "fps")?,
+            "--frames" | "-n" => max_frames = parse_u64(args, &mut i, "frames")?,
+            "--output" | "-o" => output = PathBuf::from(next_arg(args, &mut i, "output")?),
+            "--codec" | "-c" => codec_name = Some(next_arg(args, &mut i, "codec")?),
             "--help" | "-h" => {
                 print_help();
                 std::process::exit(0);
@@ -276,7 +286,7 @@ fn parse_hwnd(s: &str) -> Result<u64, String> {
     }
 }
 
-fn print_help() {
+pub fn print_help() {
     #[cfg(windows)]
     print_help_windows();
     #[cfg(target_os = "linux")]
@@ -286,7 +296,7 @@ fn print_help() {
 #[cfg(windows)]
 fn print_help_windows() {
     eprintln!(
-        r#"用法: ffmpeg-demo [选项]
+        r#"用法: ffmpeg-demo capture [选项]   （可省略 capture 子命令）
 
   -m, --monitor IDX       显示器索引
       --hwnd HANDLE       窗口 HWND
@@ -302,9 +312,7 @@ fn print_help_windows() {
 #[cfg(target_os = "linux")]
 fn print_help_linux() {
     eprintln!(
-        r#"用法: ffmpeg-demo [选项]
-
-三类接口解耦：枚举源 → 采集（原生分辨率）→ 编码
+        r#"用法: ffmpeg-demo capture [选项]   （可省略 capture 子命令）
 
   --list-sources          列出显示器 / 窗口
   -d, --display DISP      X11 DISPLAY
@@ -313,9 +321,6 @@ fn print_help_linux() {
   -f, --fps N             帧率（默认 30）
   -n, --frames N          帧数（默认 60）
   -o, --output PATH       输出 .h264
-
-输出: 原生分辨率（与源一致）
-编码器: 自动 h264_vaapi → libx264
 "#
     );
 }

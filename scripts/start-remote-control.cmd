@@ -12,4 +12,5 @@ echo MediaMTX iframe URL: !STREAM_URL!
 echo Monitor index: !MONITOR!
 echo.
 
-cargo run --manifest-path remote-control-server/Cargo.toml -- --bind !BIND! --stream-url !STREAM_URL! --monitor !MONITOR!
+cargo run -p ffmpeg-demo -- remote-control --bind !BIND! --stream-url !STREAM_URL! --monitor !MONITOR!
+exit /b %ERRORLEVEL%

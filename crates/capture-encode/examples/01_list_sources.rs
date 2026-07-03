@@ -8,7 +8,7 @@
 //! cargo run --example 01_list_sources -- --display :0
 //! ```
 
-use ffmpeg_demo::api::{format_classified, init, list_all, ListSourcesOptions};
+use capture_encode::api::{format_classified, init, list_all, ListSourcesOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init()?;

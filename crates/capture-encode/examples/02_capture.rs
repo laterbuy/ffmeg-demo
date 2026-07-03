@@ -6,7 +6,7 @@
 //! cargo run --example 02_capture -- --hwnd 0x860BF0 --frames 5
 //! ```
 
-use ffmpeg_demo::api::{
+use capture_encode::api::{
     init, list_all, CaptureOptions, CaptureSourceKind, Capturer, ListSourcesOptions, SourceRef,
 };
 use ffmpeg_next as ffmpeg;

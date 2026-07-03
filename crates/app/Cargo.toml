@@ -1,0 +1,18 @@
+[package]
+name = "ffmpeg-demo"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "桌面采集 / 流媒体 / 远程反控 — 统一入口"
+default-run = "ffmpeg-demo"
+
+[[bin]]
+name = "ffmpeg-demo"
+path = "src/main.rs"
+
+[dependencies]
+capture-encode = { path = "../capture-encode" }
+mediamtx-service = { path = "../mediamtx-service" }
+remote-control-server = { path = "../remote-control-server" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+ffmpeg-next = "8.1.0"

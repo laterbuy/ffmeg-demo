@@ -1,0 +1,12 @@
+[package]
+name = "mediamtx-service"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "MediaMTX 流媒体网关：安装路径、下载与进程管理"
+
+[dependencies]
+
+[[bin]]
+name = "mediamtx-service"
+path = "src/main.rs"

@@ -1,6 +1,13 @@
 # MediaMTX WebRTC 浏览器播放指南
 
-本文档说明如何通过 **Web 端** 播放本仓库推送到 MediaMTX 的桌面流。网关二进制位于 [`local_deps/mediamtx-v1.19.2/`](../local_deps/mediamtx-v1.19.2/)。启动脚本：Linux [`scripts/start-mediamtx.sh`](../scripts/start-mediamtx.sh)；Windows 首次 [`scripts/setup-mediamtx-windows.cmd`](../scripts/setup-mediamtx-windows.cmd) → [`scripts/start-mediamtx.cmd`](../scripts/start-mediamtx.cmd)。
+本文档说明如何通过 **Web 端** 播放本仓库推送到 MediaMTX 的桌面流。网关 crate：[`mediamtx-service`](../../crates/mediamtx-service/)；二进制位于 [`local_deps/mediamtx-v1.19.2/`](../../local_deps/mediamtx-v1.19.2/)。
+
+```bash
+cargo run -p ffmpeg-demo -- mediamtx setup   # Windows 首次
+cargo run -p ffmpeg-demo -- mediamtx start
+```
+
+或使用脚本：`scripts/start-mediamtx.sh` / `scripts/start-mediamtx.cmd`
 
 ---
 

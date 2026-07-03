@@ -1,6 +1,6 @@
 # 远程反控 · 阶段 1
 
-WebSocket 鼠标/键盘反控，与 `ffmpeg-demo` 的采集、编码、`api` **完全解耦**，代码位于独立 crate [`remote-control-server/`](../remote-control-server/)。
+WebSocket 鼠标/键盘反控，与采集/编码 **完全解耦**，代码位于 crate [`remote-control-server`](../../crates/remote-control-server/)。
 
 | 平台 | 注入方式 |
 |------|----------|
@@ -19,8 +19,8 @@ WebSocket 鼠标/键盘反控，与 `ffmpeg-demo` 的采集、编码、`api` **�
 
 | 组件 | 目录 / 命令 | 职责 |
 |------|-------------|------|
-| 视频 | MediaMTX + FFmpeg RTMP | 单向下行，见 [mediamtx-webrtc-web-playback.md](./mediamtx-webrtc-web-playback.md) |
-| 反控 | `remote-control-server/` | WebSocket 收 JSON → 鼠标/键盘 |
+| 视频 | MediaMTX + FFmpeg RTMP | 单向下行，见 [mediamtx WebRTC 播放](../mediamtx/webrtc-playback.md) |
+| 反控 | `crates/remote-control-server/` | WebSocket 收 JSON → 鼠标/键盘 |
 | 控制页 | `static/remote_control/index.html` | 归一化坐标 + WS 发送 |
 
 ---
@@ -38,9 +38,6 @@ DISPLAY=:0 ffmpeg -f x11grab -draw_mouse 1 -framerate 30 -video_size 1366x768 -i
 
 # 终端 3：反控服务（无需 PKG_CONFIG_PATH / FFmpeg）
 bash scripts/start-remote-control.sh
-
-# 浏览器
-# http://127.0.0.1:9000/
 ```
 
 ## 2b. 启动步骤（Windows）
@@ -105,7 +102,8 @@ REM 浏览器 http://127.0.0.1:9000/
 ## 4. 命令行参数
 
 ```bash
-cargo run --manifest-path remote-control-server/Cargo.toml -- --help
+cargo run -p ffmpeg-demo -- remote-control --help
+cargo run -p remote-control-server -- --help
 ```
 
 | 参数 | 默认 | 说明 |
@@ -121,8 +119,8 @@ cargo run --manifest-path remote-control-server/Cargo.toml -- --help
 ## 5. 编译
 
 ```bash
-cd remote-control-server && cargo build
-cargo test --manifest-path remote-control-server/Cargo.toml
+cargo build -p remote-control-server
+cargo test -p remote-control-server
 ```
 
 不链接 `ffmpeg-demo` 主库，无需 FFmpeg 开发包。
@@ -143,13 +141,14 @@ cargo test --manifest-path remote-control-server/Cargo.toml
 ## 7. 目录结构
 
 ```text
-remote-control-server/
+crates/remote-control-server/
 ├── Cargo.toml
 └── src/
-    ├── main.rs       # 入口
+    ├── main.rs       # 独立二进制入口
     ├── lib.rs
+    ├── run.rs        # 库启动入口
     ├── protocol.rs   # JSON 事件
-    ├── inject.rs     # X11 XTest
+    ├── inject/       # Linux XTest / Windows SendInput
     └── server.rs     # axum + WebSocket + 静态文件
 
 static/remote_control/

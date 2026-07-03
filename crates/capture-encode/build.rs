@@ -11,7 +11,7 @@ fn copy_ffmpeg_dlls() {
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let profile = env::var("PROFILE").unwrap();
-    let ffmpeg_bin = manifest_dir.join("local_deps/ffmpeg-n8.1.2-win64-gpl-shared-8.1/bin");
+    let ffmpeg_bin = manifest_dir.join("../../local_deps/ffmpeg-n8.1.2-win64-gpl-shared-8.1/bin");
     let target_dir = manifest_dir.join("target").join(profile);
 
     if !ffmpeg_bin.is_dir() {

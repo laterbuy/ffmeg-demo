@@ -1,160 +1,68 @@
 # ffmpeg-demo
 
-跨平台屏幕/窗口采集 → H.264 裸流（`.h264`）。
+跨平台桌面采集、流媒体网关与远程反控 — **Cargo Workspace**，三个独立 crate + 统一入口。
 
-| 平台 | 采集 | 编码 |
-|------|------|------|
-| **Windows** | gfxcapture (WGC, d3d11) | d3d11/NV12 零拷贝硬编 (AMF/NVENC/MF) |
-| **Linux X11** | x11grab | 独立编码 (VAAPI/NVENC/libx264, YUV420P) |
+| Crate | 职责 | 文档 |
+|-------|------|------|
+| [`capture-encode`](crates/capture-encode/) | 屏幕/窗口采集、H.264/AAC 编码 | [docs/capture-encode/](docs/capture-encode/) |
+| [`mediamtx-service`](crates/mediamtx-service/) | MediaMTX 流媒体网关管理 | [docs/mediamtx/](docs/mediamtx/) |
+| [`remote-control-server`](crates/remote-control-server/) | WebSocket 鼠标/键盘反控 | [docs/remote-control/](docs/remote-control/) |
 
-## 公共 API（`ffmpeg_demo::api`）
-
-三类接口解耦，可单独或组合使用：
-
-| 接口 | 模块 | 主要类型 / 函数 |
-|------|------|-----------------|
-| **1. 枚举源** | `api::sources` | `list_all()`, `CaptureSource.native_size`, `SourceKind` |
-| **2. 采集** | `api::capture` | `Capturer::open()`, `read_frame()`（原生分辨率） |
-| **3. 编码** | `api::encode` | `H264Encoder::open()`, `EncodeOptions::from_frame()`, `finish()` |
-
-### Example 演示
-
-```powershell
-# 1. 枚举显示器 / 窗口
-cargo run --example 01_list_sources
-
-# 2. 仅采集 N 帧（不编码）
-cargo run --example 02_capture -- --monitor 0 --frames 10
-
-# 3. 采集 + H.264 编码
-cargo run --example 03_encode -- -n 60 -o demo.h264
-```
-
-```rust
-use ffmpeg_demo::api::*;
-
-init()?;
-
-// 1. 枚举
-let sources = list_all(&ListSourcesOptions::new())?;
-println!("{}", format_classified(&sources));
-
-// 2. 采集（原生分辨率）
-let mut cap = Capturer::open(SourceRef::monitor(0), CaptureOptions::new())?;
-let mut frame = ffmpeg_next::frame::Video::empty();
-cap.read_frame(&mut frame)?;
-
-// 3. 编码（尺寸来自采集帧）
-let mut enc = H264Encoder::open(EncodeOptions::from_frame("out.h264", &frame, 30))?;
-enc.encode_frame(&mut frame)?;
-enc.finish()?;
-```
-
-库接口（底层，仍可用）：`sources` / `capture` / `encode` / `pipeline`
-
-## 列举可采集源（CLI）
-
-```powershell
-cargo run -- --list-sources
-```
+统一入口：`crates/app` → 二进制 **`ffmpeg-demo`**
 
 ```bash
-cargo run -- --list-sources
-cargo run -- --list-sources --display :0
+cargo run -p ffmpeg-demo -- --help
 ```
 
-库接口（`src/sources/`）：
+## 子命令
 
-```rust
-use ffmpeg_demo::sources::{list_sources, list_monitors, list_windows, ListSourcesOptions};
+```bash
+# 采集 / 编码（可省略 capture）
+cargo run -p ffmpeg-demo -- --list-sources
+cargo run -p ffmpeg-demo -- capture -m 0 -o out.h264
 
-let sources = list_sources(&ListSourcesOptions::new())?;
+# MediaMTX
+cargo run -p ffmpeg-demo -- mediamtx setup    # Windows 首次
+cargo run -p ffmpeg-demo -- mediamtx start
+
+# 远程反控
+cargo run -p ffmpeg-demo -- remote-control
 ```
 
-## Windows
+脚本（内部调用上述命令）：`scripts/start-mediamtx.*`、`scripts/start-remote-control.*`
+
+## 环境变量（Windows）
 
 ```powershell
 $env:PKG_CONFIG_PATH="local_deps/ffmpeg-n8.1.2-win64-gpl-shared-8.1/lib/pkgconfig"
 $env:PATH="local_deps/ffmpeg-n8.1.2-win64-gpl-shared-8.1/bin;$env:PATH"
-
-cargo run                              # 显示器 0
-cargo run -- --hwnd 0x123456           # 指定窗口
 ```
 
-## Linux (X11)
-
-Linux 需本地编译最小 FFmpeg。完整构建方案（deb 解包、共享库策略、configure 白名单、Rust 集成与排错）见 [docs/linux-minimal-ffmpeg-build.md](docs/linux-minimal-ffmpeg-build.md)。
+## Examples（capture-encode crate）
 
 ```bash
-./scripts/build-ffmpeg-linux.sh
-
-export PKG_CONFIG_PATH="$PWD/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/lib/pkgconfig"
-export LD_LIBRARY_PATH="$PWD/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/lib"
-
-cargo run -- --list-sources            # 列出显示器 + 窗口 ID
-cargo run -- -m 0                      # 第一块屏（原生分辨率）
-cargo run -- -m 1                      # 第二块屏
-cargo run -- --hwnd 0x3600008          # 指定窗口
+cargo run -p capture-encode --example 01_list_sources
+cargo run -p capture-encode --example 03_encode -- -n 60 -o demo.h264
 ```
 
-播放：`ffplay -f h264 output.h264`
+## 公共 API
 
-编码器自动选择：`h264_vaapi` → `libx264`
+```rust
+use capture_encode::api::*;
 
-## 音频采集 / 编码
-
-| 平台 | 采集后端 | 示例 |
-|------|----------|------|
-| Linux | pulse / alsa | `cargo run --example 04_audio_capture` |
-| Windows | dshow | 见下方 |
-
-```bash
-# Linux
-cargo run --example 04_audio_capture -- --device default
-cargo run --example 05_audio_encode -- -o out.aac
+init()?;
+let sources = list_all(&ListSourcesOptions::new())?;
+let mut cap = Capturer::open(SourceRef::monitor(0), CaptureOptions::new())?;
+let mut enc = H264Encoder::open(EncodeOptions::from_frame("out.h264", &frame, 30))?;
 ```
 
-```powershell
-# Windows：先列出 dshow 音频设备
-ffmpeg -list_devices true -f dshow -i dummy
-
-cargo run --example 04_audio_capture -- --device "麦克风名称"
-cargo run --example 05_audio_encode -- -o out.aac
-```
-
-## 远程反控 + MediaMTX（Linux / Windows）
-
-| 组件 | Linux | Windows |
-|------|-------|---------|
-| MediaMTX | `bash scripts/start-mediamtx.sh` | `scripts\setup-mediamtx-windows.cmd` → `scripts\start-mediamtx.cmd` |
-| 反控服务 | `bash scripts/start-remote-control.sh` | `scripts\start-remote-control.cmd` |
-| 注入 | X11 XTest | SendInput / SetCursorPos |
-
-Windows 使用 **`scripts\*.cmd`**（CMD 或 PowerShell 均可直接运行），无需修改 PowerShell 执行策略。
+## 联调（三终端）
 
 ```cmd
-REM 终端 1：首次下载 MediaMTX，之后只需 start
-scripts\setup-mediamtx-windows.cmd
 scripts\start-mediamtx.cmd
-
-REM 终端 2：反控服务
 scripts\start-remote-control.cmd
 ```
 
-文档：[docs/remote-control-phase1.md](docs/remote-control-phase1.md) · [docs/mediamtx-webrtc-web-playback.md](docs/mediamtx-webrtc-web-playback.md)
+推流与浏览器访问见 [docs/remote-control/phase1.md](docs/remote-control/phase1.md)。
 
-## 数据流
-
-**Windows（零拷贝）**
-
-```
-gfxcapture → SharedBgraBridge → BGRA→NV12 (VPP|shader) → h264_amf/nvenc/mf → .h264
-```
-
-**Linux（采集/编码分离）**
-
-```
-x11grab → swscale (NV12/YUV420P) → h264_vaapi / libx264 → .h264
-```
-
-设计文档：[docs/win系统零拷贝采集编码设计.md](docs/win系统零拷贝采集编码设计.md)
+完整文档索引：[docs/README.md](docs/README.md)

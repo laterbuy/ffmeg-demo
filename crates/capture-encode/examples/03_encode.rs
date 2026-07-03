@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use ffmpeg_demo::api::{
+use capture_encode::api::{
     init, list_all, list_h264_codecs, CaptureOptions, CaptureSourceKind, Capturer, EncodeOptions,
     H264Encoder, ListSourcesOptions, SourceRef,
 };

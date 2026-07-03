@@ -1,9 +1,17 @@
 [package]
 name = "remote-control-server"
-version = "0.1.0"
-edition = "2024"
-description = "WebSocket 远程反控（Linux X11 / Windows SendInput），与 ffmpeg-demo 采集/编码解耦"
-publish = false
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "WebSocket 远程反控（Linux X11 / Windows SendInput）"
+
+[lib]
+name = "remote_control_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "remote-control-server"
+path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

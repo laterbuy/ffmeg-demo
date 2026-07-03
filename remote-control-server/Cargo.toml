@@ -1,0 +1,17 @@
+[package]
+name = "remote-control-server"
+version = "0.1.0"
+edition = "2024"
+description = "WebSocket 远程反控（X11），与 ffmpeg-demo 采集/编码解耦"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+x11rb = { version = "0.13", features = ["randr", "xtest"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
+axum = { version = "0.7", features = ["ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tower-http = { version = "0.5", features = ["fs", "cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -3,10 +3,14 @@
 //! 1. [`sources`] — 枚举可采集源（显示器 / 窗口）
 //! 2. [`capture`] — 按源 ID 拉取视频帧
 //! 3. [`encode`] — 平台 H.264 编码输出 `.h264`
+//! 4. [`audio_capture`] — Linux 音频采集（pulse / alsa）
+//! 5. [`audio_encode`] — AAC 编码输出 `.aac`
 
 pub mod sources;
 pub mod capture;
 pub mod encode;
+pub mod audio_capture;
+pub mod audio_encode;
 
 use ffmpeg_next as ffmpeg;
 
@@ -21,3 +25,9 @@ pub use sources::{
 };
 pub use capture::{CaptureError, CaptureOptions, Capturer, SourceRef};
 pub use encode::{EncodeError, EncodeOptions, H264Encoder, list_h264_codecs};
+pub use audio_capture::{
+    list_audio_backends, AudioCaptureError, AudioCaptureOptions, AudioCapturer,
+};
+pub use audio_encode::{
+    list_aac_codecs, AacEncoder, AudioEncodeError, AudioEncodeOptions,
+};

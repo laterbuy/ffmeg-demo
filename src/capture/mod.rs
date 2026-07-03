@@ -2,6 +2,8 @@
 mod windows;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub mod audio_linux;
 
 /// 采集目标：显示器或指定窗口。
 #[derive(Debug, Clone)]

@@ -34,4 +34,4 @@ gfxcapture（显示器 / HWND 窗口）→ d3d11 BGRA
   → output.h264
 ```
 
-设计文档：[docs/scheme1-gpu-single-tap.md](docs/scheme1-gpu-single-tap.md)
+设计文档：[docs/win系统零拷贝采集编码设计.md](docs/win系统零拷贝采集编码设计.md)

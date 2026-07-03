@@ -41,7 +41,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let height = frame.height();
 
     // --- 接口 3：编码 ---
-    let mut encode_opts = EncodeOptions::new(&output, width, height, fps);
+    let mut encode_opts = EncodeOptions::from_frame(&output, &frame, fps);
+    #[cfg(windows)]
     if let Some(c) = codec {
         encode_opts = encode_opts.codec(c);
     }
@@ -105,6 +106,7 @@ fn parse_args() -> Result<(SourceRef, PathBuf, u64, u32, Option<String>), String
                 i += 1;
                 output = PathBuf::from(args.get(i).ok_or("--output 需要参数")?);
             }
+            #[cfg(windows)]
             "--codec" | "-c" => {
                 i += 1;
                 codec = Some(args.get(i).ok_or("--codec 需要参数")?.clone());
@@ -149,6 +151,7 @@ fn parse_hwnd(s: &str) -> Result<u64, String> {
 }
 
 fn print_help() {
+    #[cfg(windows)]
     eprintln!(
         r#"用法: 03_encode [选项]
 
@@ -158,7 +161,21 @@ fn print_help() {
   -n, --frames N      编码帧数（默认 60）
   -f, --fps N         帧率（默认 30）
   -o, --output PATH   输出 .h264（默认 output.h264）
-  -c, --codec NAME    amf/nvenc/mf 或 vaapi/x264
+  -c, --codec NAME    amf / nvenc / mf
+"#
+    );
+    #[cfg(target_os = "linux")]
+    eprintln!(
+        r#"用法: 03_encode [选项]
+
+  --desktop           同 --monitor 0
+  -m, --monitor IDX   显示器索引
+      --hwnd ID       窗口 ID
+  -n, --frames N      编码帧数（默认 60）
+  -f, --fps N         帧率（默认 30）
+  -o, --output PATH   输出 .h264（默认 output.h264）
+
+编码器: 自动 h264_vaapi → libx264
 "#
     );
 }

@@ -1,4 +1,4 @@
-//! 接口 2：按源 ID 采集视频帧。
+//! 接口 2：按源 ID 采集视频帧（原生分辨率，与编码解耦）。
 
 use std::fmt;
 
@@ -6,38 +6,42 @@ use ffmpeg_next as ffmpeg;
 use ffmpeg::frame;
 
 use crate::capture::{CaptureConfig, CaptureTarget};
-use crate::sources::CaptureSourceKind;
+use crate::common::{SourceKind, VideoSize};
 
 /// 采集源引用（显示器索引 / 窗口 ID）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceRef {
-    pub kind: CaptureSourceKind,
+    pub kind: SourceKind,
     pub id: u64,
 }
 
 impl SourceRef {
     pub fn monitor(index: u64) -> Self {
         Self {
-            kind: CaptureSourceKind::Monitor,
+            kind: SourceKind::Monitor,
             id: index,
         }
     }
 
     pub fn window(id: u64) -> Self {
         Self {
-            kind: CaptureSourceKind::Window,
+            kind: SourceKind::Window,
             id,
         }
     }
 
-    pub fn from_parts(kind: CaptureSourceKind, id: u64) -> Self {
+    pub fn from_parts(kind: SourceKind, id: u64) -> Self {
         Self { kind, id }
+    }
+
+    pub fn id_hex(&self) -> String {
+        format!("0x{:X}", self.id)
     }
 
     fn to_capture_config(&self, opts: &CaptureOptions) -> CaptureConfig {
         let target = match self.kind {
-            CaptureSourceKind::Monitor => CaptureTarget::Monitor(self.id as u32),
-            CaptureSourceKind::Window => CaptureTarget::Window(self.id),
+            SourceKind::Monitor => CaptureTarget::Monitor(self.id as u32),
+            SourceKind::Window => CaptureTarget::Window(self.id),
         };
         CaptureConfig {
             target,
@@ -48,6 +52,12 @@ impl SourceRef {
                 .clone()
                 .unwrap_or_else(|| std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into())),
         }
+    }
+}
+
+impl From<&crate::sources::CaptureSource> for SourceRef {
+    fn from(value: &crate::sources::CaptureSource) -> Self {
+        SourceRef::from_parts(value.kind, value.id)
     }
 }
 
@@ -109,10 +119,11 @@ impl From<ffmpeg::Error> for CaptureError {
     }
 }
 
-/// 视频帧采集器（与编码解耦）。
+/// 视频帧采集器（输出与源同分辨率）。
 pub struct Capturer {
     inner: CapturerInner,
     source: SourceRef,
+    output_dimensions: Option<VideoSize>,
     frames_read: u64,
 }
 
@@ -120,11 +131,10 @@ enum CapturerInner {
     #[cfg(windows)]
     Windows(WindowsCapturer),
     #[cfg(target_os = "linux")]
-    Linux(crate::capture::X11Capture),
+    Linux(LinuxCapturer),
 }
 
 impl Capturer {
-    /// 打开指定源并开始采集。
     pub fn open(source: SourceRef, opts: CaptureOptions) -> Result<Self, CaptureError> {
         let config = source.to_capture_config(&opts);
         config.validate()?;
@@ -135,15 +145,17 @@ impl Capturer {
             Ok(Self {
                 inner: CapturerInner::Windows(inner),
                 source,
+                output_dimensions: None,
                 frames_read: 0,
             })
         }
         #[cfg(target_os = "linux")]
         {
-            let inner = crate::capture::X11Capture::open(&config)?;
+            let inner = LinuxCapturer::open(&config)?;
             Ok(Self {
                 inner: CapturerInner::Linux(inner),
                 source,
+                output_dimensions: None,
                 frames_read: 0,
             })
         }
@@ -159,31 +171,64 @@ impl Capturer {
         self.frames_read
     }
 
+    /// 实际输出尺寸（首帧读取后可知）。
+    pub fn output_dimensions(&self) -> Option<VideoSize> {
+        self.output_dimensions
+    }
+
     pub fn describe(&self) -> String {
-        match self.source.kind {
-            CaptureSourceKind::Monitor => format!("显示器 {}", self.source.id),
-            CaptureSourceKind::Window => format!("窗口 {}", self.source.id_hex()),
+        let base = match self.source.kind {
+            SourceKind::Monitor => format!("显示器 {}", self.source.id),
+            SourceKind::Window => format!("窗口 {}", self.source.id_hex()),
+        };
+        if let Some(dim) = self.output_dimensions {
+            format!("{base} → {}x{}", dim.width, dim.height)
+        } else {
+            base
         }
     }
 
-    /// 拉取下一帧，写入 `frame`（复用缓冲区）。
     pub fn read_frame(&mut self, frame: &mut frame::Video) -> Result<(), CaptureError> {
         match &mut self.inner {
             #[cfg(windows)]
             CapturerInner::Windows(c) => c.read_frame(frame)?,
             #[cfg(target_os = "linux")]
-            CapturerInner::Linux(c) => c.read_frame(frame).map_err(CaptureError::from)?,
+            CapturerInner::Linux(c) => {
+                let dim = c.read_frame(frame)?;
+                self.output_dimensions = Some(dim);
+            }
         }
         self.frames_read += 1;
         Ok(())
     }
 }
 
-impl SourceRef {
-    pub fn id_hex(&self) -> String {
-        format!("0x{:X}", self.id)
+#[cfg(target_os = "linux")]
+mod linux_impl {
+    use crate::capture::X11Capture;
+
+    use super::*;
+
+    pub struct LinuxCapturer {
+        capture: X11Capture,
+    }
+
+    impl LinuxCapturer {
+        pub fn open(config: &CaptureConfig) -> Result<Self, CaptureError> {
+            Ok(Self {
+                capture: X11Capture::open(config)?,
+            })
+        }
+
+        pub fn read_frame(&mut self, out: &mut frame::Video) -> Result<VideoSize, CaptureError> {
+            self.capture.read_frame(out).map_err(CaptureError::from)?;
+            Ok(VideoSize::new(out.width(), out.height()))
+        }
     }
 }
+
+#[cfg(target_os = "linux")]
+use linux_impl::LinuxCapturer;
 
 #[cfg(windows)]
 mod windows_impl {
@@ -226,7 +271,9 @@ mod windows_impl {
                     {
                         continue;
                     }
-                    Err(ffmpeg::Error::Eof) => return Err(CaptureError::Ffmpeg(ffmpeg::Error::Eof)),
+                    Err(ffmpeg::Error::Eof) => {
+                        return Err(CaptureError::Ffmpeg(ffmpeg::Error::Eof));
+                    }
                     Err(e) => return Err(CaptureError::from(e)),
                 }
             }

@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 build = "build.rs"
 
+[lib]
+name = "ffmpeg_demo"
+path = "src/lib.rs"
+
 [dependencies]
 ffmpeg-next = "8.1.0"
 ffmpeg-sys-next = "8.1.0"

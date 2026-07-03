@@ -1,8 +1,8 @@
 //! X11 内部实现：XRandR 显示器与窗口枚举。
 
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt;
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, MapState};
-use x11rb::protocol::xrandr::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 #[derive(Debug, Clone)]
@@ -89,6 +89,7 @@ pub fn list_windows(display: &str) -> Result<Vec<WindowInfo>, Box<dyn std::error
 
     let net_wm_name = intern_atom(&conn, b"_NET_WM_NAME")?;
     let wm_name = intern_atom(&conn, b"WM_NAME")?;
+    let utf8_string = intern_atom(&conn, b"UTF8_STRING")?;
 
     let mut windows = Vec::new();
     for wid in prop.value32().into_iter().flatten() {
@@ -99,7 +100,7 @@ pub fn list_windows(display: &str) -> Result<Vec<WindowInfo>, Box<dyn std::error
         if attrs.map_state != MapState::VIEWABLE {
             continue;
         }
-        let title = window_title(&conn, wid, net_wm_name, wm_name);
+        let title = window_title(&conn, wid, net_wm_name, wm_name, utf8_string);
         windows.push(WindowInfo { id: wid, title });
     }
 
@@ -112,7 +113,8 @@ fn intern_atom(conn: &RustConnection, name: &[u8]) -> Result<Atom, Box<dyn std::
 }
 
 fn atom_name(conn: &RustConnection, atom: Atom) -> Result<String, Box<dyn std::error::Error>> {
-    Ok(conn.get_atom_name(atom)?.reply()?.name)
+    let name = conn.get_atom_name(atom)?.reply()?.name;
+    Ok(String::from_utf8_lossy(&name).into_owned())
 }
 
 fn window_title(
@@ -120,23 +122,22 @@ fn window_title(
     window: u32,
     net_wm_name: Atom,
     wm_name: Atom,
+    utf8_string: Atom,
 ) -> String {
-    if let Ok(reply) = conn
-        .get_property(false, window, net_wm_name, AtomEnum::UTF8_STRING, 0, 4096)
-        .and_then(|c| c.reply())
-    {
-        if !reply.value.is_empty() {
-            return String::from_utf8_lossy(&reply.value).into_owned();
+    if let Ok(cookie) = conn.get_property(false, window, net_wm_name, utf8_string, 0, 4096) {
+        if let Ok(reply) = cookie.reply() {
+            if !reply.value.is_empty() {
+                return String::from_utf8_lossy(&reply.value).into_owned();
+            }
         }
     }
-    if let Ok(reply) = conn
-        .get_property(false, window, wm_name, AtomEnum::STRING, 0, 4096)
-        .and_then(|c| c.reply())
-    {
-        if !reply.value.is_empty() {
-            return String::from_utf8_lossy(&reply.value)
-                .trim_end_matches('\0')
-                .into_owned();
+    if let Ok(cookie) = conn.get_property(false, window, wm_name, AtomEnum::STRING, 0, 4096) {
+        if let Ok(reply) = cookie.reply() {
+            if !reply.value.is_empty() {
+                return String::from_utf8_lossy(&reply.value)
+                    .trim_end_matches('\0')
+                    .to_owned();
+            }
         }
     }
     String::new()

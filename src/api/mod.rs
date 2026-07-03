@@ -1,4 +1,4 @@
-//! 三类公共接口的统一入口。
+//! 公共接口统一入口。
 //!
 //! 1. [`sources`] — 枚举可采集源（显示器 / 窗口）
 //! 2. [`capture`] — 按源 ID 拉取视频帧
@@ -17,7 +17,7 @@ pub fn init() -> Result<(), ffmpeg::Error> {
 
 pub use sources::{
     format_classified, format_sources, list_all, list_monitors, list_windows, CaptureSource,
-    CaptureSourceKind, CaptureSources, ListSourcesOptions, SourcesError,
+    CaptureSourceKind, CaptureSources, ListSourcesOptions, SourcesError, SourceKind, VideoSize,
 };
 pub use capture::{CaptureError, CaptureOptions, Capturer, SourceRef};
 pub use encode::{EncodeError, EncodeOptions, H264Encoder, list_h264_codecs};

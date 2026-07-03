@@ -13,9 +13,9 @@
 
 | 接口 | 模块 | 主要类型 / 函数 |
 |------|------|-----------------|
-| **1. 枚举源** | `api::sources` | `list_all()`, `list_monitors()`, `list_windows()`, `CaptureSources` |
-| **2. 采集** | `api::capture` | `Capturer::open(SourceRef, CaptureOptions)`, `read_frame()` |
-| **3. 编码** | `api::encode` | `H264Encoder::open(EncodeOptions)`, `encode_frame()`, `finish()` |
+| **1. 枚举源** | `api::sources` | `list_all()`, `CaptureSource.native_size`, `SourceKind` |
+| **2. 采集** | `api::capture` | `Capturer::open()`, `read_frame()`（原生分辨率） |
+| **3. 编码** | `api::encode` | `H264Encoder::open()`, `EncodeOptions::from_frame()`, `finish()` |
 
 ### Example 演示
 
@@ -39,13 +39,13 @@ init()?;
 let sources = list_all(&ListSourcesOptions::new())?;
 println!("{}", format_classified(&sources));
 
-// 2. 采集
+// 2. 采集（原生分辨率）
 let mut cap = Capturer::open(SourceRef::monitor(0), CaptureOptions::new())?;
 let mut frame = ffmpeg_next::frame::Video::empty();
 cap.read_frame(&mut frame)?;
 
-// 3. 编码
-let mut enc = H264Encoder::open(EncodeOptions::new("out.h264", frame.width(), frame.height(), 30))?;
+// 3. 编码（尺寸来自采集帧）
+let mut enc = H264Encoder::open(EncodeOptions::from_frame("out.h264", &frame, 30))?;
 enc.encode_frame(&mut frame)?;
 enc.finish()?;
 ```
@@ -83,18 +83,23 @@ cargo run -- --hwnd 0x123456           # 指定窗口
 
 ## Linux (X11)
 
+Linux 需本地编译最小 FFmpeg。完整构建方案（deb 解包、共享库策略、configure 白名单、Rust 集成与排错）见 [docs/linux-minimal-ffmpeg-build.md](docs/linux-minimal-ffmpeg-build.md)。
+
 ```bash
-export PKG_CONFIG_PATH=/path/to/ffmpeg/lib/pkgconfig
-export LD_LIBRARY_PATH=/path/to/ffmpeg/lib
+./scripts/build-ffmpeg-linux.sh
+
+export PKG_CONFIG_PATH="$PWD/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/lib/pkgconfig"
+export LD_LIBRARY_PATH="$PWD/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/lib"
 
 cargo run -- --list-sources            # 列出显示器 + 窗口 ID
-cargo run -- -m 0                      # 第一块屏
+cargo run -- -m 0                      # 第一块屏（原生分辨率）
 cargo run -- -m 1                      # 第二块屏
 cargo run -- --hwnd 0x3600008          # 指定窗口
-cargo run -- --codec x264              # 强制 libx264
 ```
 
 播放：`ffplay -f h264 output.h264`
+
+编码器自动选择：`h264_vaapi` → `libx264`
 
 ## 数据流
 
@@ -107,7 +112,7 @@ gfxcapture → SharedBgraBridge → BGRA→NV12 (VPP|shader) → h264_amf/nvenc/
 **Linux（采集/编码分离）**
 
 ```
-x11grab → swscale (YUV420P) → h264_vaapi / h264_nvenc / libx264 → .h264
+x11grab → swscale (NV12/YUV420P) → h264_vaapi / libx264 → .h264
 ```
 
 设计文档：[docs/win系统零拷贝采集编码设计.md](docs/win系统零拷贝采集编码设计.md)

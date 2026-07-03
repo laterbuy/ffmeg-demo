@@ -1,13 +1,27 @@
+use std::ffi::CString;
+
 use ffmpeg_next as ffmpeg;
 use ffmpeg::format::context::Input;
-use ffmpeg::{codec, device, format, frame, Dictionary};
+use ffmpeg::{codec, device, format, frame, media, Dictionary, Format};
 
 use super::{CaptureConfig, CaptureTarget};
 use crate::x11;
 
+fn find_input_format(name: &str) -> Option<format::Input> {
+    let cname = CString::new(name).ok()?;
+    unsafe {
+        let ptr = ffmpeg::ffi::av_find_input_format(cname.as_ptr());
+        if ptr.is_null() {
+            None
+        } else {
+            Some(format::Input::wrap(ptr as *mut _))
+        }
+    }
+}
+
 pub fn validate() -> Result<(), ffmpeg::Error> {
     device::register_all();
-    format::format::input_format("x11grab")
+    find_input_format("x11grab")
         .ok_or(ffmpeg::Error::InvalidData)
         .map(|_| ())
 }
@@ -44,7 +58,7 @@ impl X11Capture {
     pub fn open(config: &CaptureConfig) -> Result<Self, ffmpeg::Error> {
         device::register_all();
 
-        let iformat = format::format::input_format("x11grab").ok_or(ffmpeg::Error::InvalidData)?;
+        let iformat = find_input_format("x11grab").ok_or(ffmpeg::Error::InvalidData)?;
 
         let mut opts = Dictionary::new();
         opts.set("framerate", &config.max_framerate.to_string());
@@ -69,17 +83,17 @@ impl X11Capture {
             }
         }
 
-        let mut input = Input::open_with(&config.display, opts, iformat)?;
+        let ctx = format::open_with(&config.display, &Format::Input(iformat), opts)?;
+        let input = ctx.input();
         let stream = input
             .streams()
-            .best(format::media::Type::Video)
+            .best(media::Type::Video)
             .ok_or(ffmpeg::Error::StreamNotFound)?;
         let stream_index = stream.index();
 
         let context = codec::context::Context::from_parameters(stream.parameters())?;
         let mut decoder = context.decoder().video()?;
         decoder.set_time_base(stream.time_base());
-        let decoder = decoder.open()?;
 
         eprintln!(
             "[x11] x11grab 已打开 {} ({}x{} {:?})",

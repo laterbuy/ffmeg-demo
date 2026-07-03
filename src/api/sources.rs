@@ -1,9 +1,12 @@
 //! 接口 1：枚举可采集源（显示器 / 窗口）。
 
 pub use crate::sources::{
-    format_sources, list_monitors, list_windows, CaptureSource, CaptureSourceKind,
-    ListSourcesOptions, SourcesError,
+    format_sources, list_monitors, list_windows, CaptureSource, ListSourcesOptions, SourcesError,
 };
+pub use crate::common::{SourceKind, VideoSize};
+
+/// 与 [`SourceKind`] 同义，保留旧名。
+pub type CaptureSourceKind = SourceKind;
 
 /// 分类后的可采集源列表。
 #[derive(Debug, Clone, Default)]
@@ -34,9 +37,13 @@ pub fn format_classified(sources: &CaptureSources) -> String {
         lines.push("  (无)".into());
     } else {
         for s in &sources.monitors {
+            let size = s
+                .native_size
+                .map(|v| format!(" {}x{}", v.width, v.height))
+                .unwrap_or_default();
             let meta = s.meta.as_deref().unwrap_or("");
             lines.push(format!(
-                "  [{}] {}  {}  {meta}",
+                "  [{}] {}  {}{size}  {meta}",
                 s.id,
                 s.id_hex(),
                 s.title
@@ -50,8 +57,12 @@ pub fn format_classified(sources: &CaptureSources) -> String {
         lines.push("  (无)".into());
     } else {
         for s in &sources.windows {
+            let size = s
+                .native_size
+                .map(|v| format!(" {}x{}", v.width, v.height))
+                .unwrap_or_default();
             lines.push(format!(
-                "  {}  {}  {}",
+                "  {}  {}{size}  {}",
                 s.id_hex(),
                 s.title,
                 s.meta.as_deref().unwrap_or("")

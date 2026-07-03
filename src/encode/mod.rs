@@ -2,6 +2,8 @@
 mod windows;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod vaapi;
 
 #[cfg(windows)]
 pub use windows::HwVideoEncoder;

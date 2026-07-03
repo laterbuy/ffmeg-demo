@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, GWL_EXSTYLE, GWL_STYLE, IsWindowVisible, WS_CHILD, WS_EX_TOOLWINDOW,
 };
 
-use super::{CaptureSource, CaptureSourceKind, ListSourcesOptions, SourcesError};
+use super::{CaptureSource, ListSourcesOptions, SourceKind, SourcesError, VideoSize};
 
 pub fn list_sources(_opts: &ListSourcesOptions) -> Result<Vec<CaptureSource>, SourcesError> {
     let mut out = Vec::new();
@@ -76,17 +76,15 @@ unsafe extern "system" fn monitor_enum(
             format!(" {device}")
         };
 
+        let w = (rect.right - rect.left) as u32;
+        let h = (rect.bottom - rect.top) as u32;
+
         collected.borrow_mut().push(CaptureSource {
-            kind: CaptureSourceKind::Monitor,
+            kind: SourceKind::Monitor,
             id: idx as u64,
             title,
-            meta: Some(format!(
-                "{}x{} @ ({},{}){device_meta}",
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                rect.left,
-                rect.top
-            )),
+            native_size: Some(VideoSize::new(w, h)),
+            meta: Some(format!("@ ({},{}){device_meta}", rect.left, rect.top)),
         });
     }
     BOOL(1)
@@ -165,21 +163,20 @@ unsafe extern "system" fn window_enum(hwnd: HWND, lparam: LPARAM) -> BOOL {
         }
 
         let mut client = RECT::default();
-        let meta = if GetClientRect(hwnd, &mut client).is_ok() {
-            Some(format!(
-                "{}x{}",
-                client.right - client.left,
-                client.bottom - client.top
-            ))
+        let (native_size, meta) = if GetClientRect(hwnd, &mut client).is_ok() {
+            let w = (client.right - client.left) as u32;
+            let h = (client.bottom - client.top) as u32;
+            (Some(VideoSize::new(w, h)), None)
         } else {
-            None
+            (None, None)
         };
 
         let collected = &*(lparam.0 as *const RefCell<Vec<CaptureSource>>);
         collected.borrow_mut().push(CaptureSource {
-            kind: CaptureSourceKind::Window,
+            kind: SourceKind::Window,
             id: hwnd.0 as u64,
             title,
+            native_size,
             meta,
         });
     }

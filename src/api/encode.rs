@@ -12,7 +12,8 @@ pub struct EncodeOptions {
     pub width: u32,
     pub height: u32,
     pub framerate: u32,
-    /// 强制编码器名或别名（`amf` / `nvenc` / `mf` / `vaapi` / `x264`）。
+    /// 强制编码器名或别名（Windows：`amf` / `nvenc` / `mf`）。
+    #[cfg(windows)]
     pub codec: Option<String>,
 }
 
@@ -23,10 +24,21 @@ impl EncodeOptions {
             width,
             height,
             framerate,
+            #[cfg(windows)]
             codec: None,
         }
     }
 
+    /// 从采集帧推导宽高（采集与编码解耦时的推荐用法）。
+    pub fn from_frame(
+        output: impl Into<PathBuf>,
+        frame: &frame::Video,
+        framerate: u32,
+    ) -> Self {
+        Self::new(output, frame.width(), frame.height(), framerate)
+    }
+
+    #[cfg(windows)]
     pub fn codec(mut self, name: impl Into<String>) -> Self {
         self.codec = Some(name.into());
         self
@@ -75,7 +87,7 @@ pub fn list_h264_codecs() -> Vec<&'static str> {
     #[cfg(windows)]
     return vec!["h264_amf", "h264_nvenc", "h264_mf"];
     #[cfg(target_os = "linux")]
-    return vec!["h264_vaapi", "h264_nvenc", "libx264"];
+    return vec!["h264_vaapi", "libx264"];
     #[cfg(not(any(windows, target_os = "linux")))]
     return vec![];
 }
@@ -269,16 +281,15 @@ use windows_impl::WindowsEncoder;
 
 #[cfg(target_os = "linux")]
 mod linux_impl {
-    use ffmpeg::{format, software::scaling::{context::Context, flag::Flags}};
-
     use crate::encode::LinuxVideoEncoder;
+    use crate::transform::PixelConverter;
 
     use super::*;
 
     pub struct LinuxEncoder {
         pub opts: EncodeOptions,
         encoder: Option<LinuxVideoEncoder>,
-        scaler: Option<Context>,
+        converter: Option<PixelConverter>,
         yuv_frame: frame::Video,
     }
 
@@ -286,7 +297,7 @@ mod linux_impl {
         pub fn new(opts: EncodeOptions) -> Self {
             Self {
                 encoder: None,
-                scaler: None,
+                converter: None,
                 yuv_frame: frame::Video::empty(),
                 opts,
             }
@@ -298,34 +309,25 @@ mod linux_impl {
             let src_fmt = src.format();
 
             if self.encoder.is_none() {
-                self.scaler = Some(
-                    Context::get(
-                        width,
-                        height,
-                        src_fmt,
-                        width,
-                        height,
-                        format::Pixel::YUV420P,
-                        Flags::BILINEAR,
-                    )
-                    .map_err(EncodeError::from)?,
-                );
-                self.yuv_frame = frame::Video::empty();
-
-                let override_codec = self.opts.codec.as_deref();
                 let (encoder, codec_name) = LinuxVideoEncoder::open_auto(
                     &self.opts.output,
                     width,
                     height,
                     self.opts.framerate,
-                    override_codec,
                 )?;
-                eprintln!("使用编码器: {codec_name} (yuv420p {width}x{height})");
+                let dst_fmt = encoder.sw_format();
+                let (dst_w, dst_h) = encoder.sw_size(width, height);
+                self.converter = Some(
+                    PixelConverter::new(src_fmt, width, height, dst_fmt, dst_w, dst_h)
+                        .map_err(EncodeError::from)?,
+                );
+                self.yuv_frame = frame::Video::empty();
+                eprintln!("使用编码器: {codec_name} ({dst_fmt:?} {dst_w}x{dst_h})");
                 self.encoder = Some(encoder);
-                self.scaler
+                self.converter
                     .as_mut()
                     .unwrap()
-                    .run(src, &mut self.yuv_frame)
+                    .convert(src, &mut self.yuv_frame)
                     .map_err(EncodeError::from)?;
                 self.encoder
                     .as_mut()
@@ -334,10 +336,10 @@ mod linux_impl {
                 return Ok(codec_name);
             }
 
-            self.scaler
+            self.converter
                 .as_mut()
                 .unwrap()
-                .run(src, &mut self.yuv_frame)
+                .convert(src, &mut self.yuv_frame)
                 .map_err(EncodeError::from)?;
             self.encoder
                 .as_mut()

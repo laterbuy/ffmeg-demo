@@ -1,6 +1,6 @@
 # MediaMTX WebRTC 浏览器播放指南
 
-本文档说明如何通过 **Web 端** 播放本仓库推送到 MediaMTX 的桌面流。网关二进制位于 [`local_deps/mediamtx-v1.19.2/`](../local_deps/mediamtx-v1.19.2/)，启动脚本为 [`scripts/start-mediamtx.sh`](../scripts/start-mediamtx.sh)。
+本文档说明如何通过 **Web 端** 播放本仓库推送到 MediaMTX 的桌面流。网关二进制位于 [`local_deps/mediamtx-v1.19.2/`](../local_deps/mediamtx-v1.19.2/)。启动脚本：Linux [`scripts/start-mediamtx.sh`](../scripts/start-mediamtx.sh)；Windows 首次 [`scripts/setup-mediamtx-windows.cmd`](../scripts/setup-mediamtx-windows.cmd) → [`scripts/start-mediamtx.cmd`](../scripts/start-mediamtx.cmd)。
 
 ---
 
@@ -9,7 +9,14 @@
 ### 1.1 启动 MediaMTX
 
 ```bash
+# Linux
 bash scripts/start-mediamtx.sh
+```
+
+```cmd
+REM Windows（首次先 setup 下载 mediamtx.exe）
+scripts\setup-mediamtx-windows.cmd
+scripts\start-mediamtx.cmd
 ```
 
 默认监听：
@@ -232,6 +239,8 @@ MediaMTX 自带 WebRTC 播放页，自动完成 WHEP 信令与 `<video>` 渲染�
 
 ## 6. 一键验证清单
 
+**Linux**
+
 ```bash
 # 终端 1
 bash scripts/start-mediamtx.sh
@@ -245,6 +254,22 @@ DISPLAY=:0 ffmpeg -f x11grab -draw_mouse 1 -framerate 30 -video_size 1366x768 -i
 # http://127.0.0.1:8889/desktop
 # 或局域网：http://192.168.2.195:8889/desktop
 ```
+
+**Windows**
+
+```cmd
+REM 终端 1（首次需 setup）
+scripts\setup-mediamtx-windows.cmd
+scripts\start-mediamtx.cmd
+```
+
+```powershell
+# 终端 2
+$env:PATH="local_deps\ffmpeg-n8.1.2-win64-gpl-shared-8.1\bin;$env:PATH"
+ffmpeg -filter_complex "gfxcapture=monitor_idx=0:max_framerate=30,hwdownload,format=bgra" -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 60 -f flv rtmp://127.0.0.1:1935/desktop
+```
+
+浏览器：`http://127.0.0.1:8889/desktop`
 
 ---
 

@@ -3,7 +3,7 @@
 //! 1. [`sources`] — 枚举可采集源（显示器 / 窗口）
 //! 2. [`capture`] — 按源 ID 拉取视频帧
 //! 3. [`encode`] — 平台 H.264 编码输出 `.h264`
-//! 4. [`audio_capture`] — Linux 音频采集（pulse / alsa）
+//! 4. [`audio_capture`] — 音频采集（Linux pulse/alsa，Windows dshow）
 //! 5. [`audio_encode`] — AAC 编码输出 `.aac`
 
 pub mod sources;

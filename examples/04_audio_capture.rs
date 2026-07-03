@@ -16,9 +16,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let backends = list_audio_backends();
     if backends.is_empty() {
+        #[cfg(target_os = "linux")]
         return Err(
             "FFmpeg 未编入 pulse/alsa，请运行 scripts/build-ffmpeg-linux.sh 重编".into(),
         );
+        #[cfg(windows)]
+        return Err("FFmpeg 未编入 dshow 音频采集".into());
+        #[cfg(not(any(target_os = "linux", windows)))]
+        return Err("不支持的平台".into());
     }
     eprintln!("可用音频采集后端: {}", backends.join(", "));
 
@@ -34,8 +39,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .channels(channels),
     )?;
 
-    #[cfg(target_os = "linux")]
-    eprintln!("使用后端: {}", capturer.backend().input_name());
+    #[cfg(any(target_os = "linux", windows))]
+    eprintln!("使用后端: {}", capturer.backend_name());
 
     let mut frame = ffmpeg::frame::Audio::empty();
     let mut total_samples = 0usize;

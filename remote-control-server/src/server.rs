@@ -13,12 +13,16 @@ use futures_util::{SinkExt, StreamExt};
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
-use crate::inject::X11MouseInjector;
+use crate::inject::PlatformInjector;
 use crate::protocol::InputEvent;
 
 #[derive(Clone)]
 pub struct ServerConfig {
+    /// Linux X11 DISPLAY；Windows 可忽略。
     pub display: String,
+    /// Windows：与 gfxcapture `monitor_idx` 一致（默认 0）。
+    #[cfg(windows)]
+    pub monitor_index: u32,
     pub static_dir: PathBuf,
     pub mediamtx_stream_url: String,
 }
@@ -33,16 +37,31 @@ impl ControlServer {
     }
 
     pub async fn run(self, addr: SocketAddr) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let injector = Arc::new(Mutex::new(X11MouseInjector::open(&self.config.display)?));
+        let injector = {
+            #[cfg(unix)]
+            let inj = PlatformInjector::open(&self.config.display)?;
+            #[cfg(windows)]
+            let inj = PlatformInjector::open(self.config.monitor_index)?;
+            Arc::new(Mutex::new(inj))
+        };
+        let (capture_width, capture_height) = {
+            let inj = injector.lock().unwrap();
+            inj.screen_size()
+        };
         {
             let inj = injector.lock().unwrap();
             let (w, h) = inj.screen_size();
+            #[cfg(unix)]
             eprintln!("[remote_control] DISPLAY={} 屏幕 {}x{}", self.config.display, w, h);
+            #[cfg(windows)]
+            eprintln!("[remote_control] 采集区域 {}x{}", w, h);
         }
 
         let app_state = AppState {
             injector,
             mediamtx_stream_url: self.config.mediamtx_stream_url.clone(),
+            capture_width,
+            capture_height,
         };
 
         let static_dir = self.config.static_dir.clone();
@@ -64,13 +83,17 @@ impl ControlServer {
 
 #[derive(Clone)]
 struct AppState {
-    injector: Arc<Mutex<X11MouseInjector>>,
+    injector: Arc<Mutex<PlatformInjector>>,
     mediamtx_stream_url: String,
+    capture_width: u32,
+    capture_height: u32,
 }
 
 async fn config_handler(State(state): State<AppState>) -> impl IntoResponse {
     axum::Json(serde_json::json!({
         "streamUrl": state.mediamtx_stream_url,
+        "captureWidth": state.capture_width,
+        "captureHeight": state.capture_height,
     }))
 }
 
@@ -124,7 +147,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
 }
 
 fn dispatch_event(
-    inj: &mut X11MouseInjector,
+    inj: &mut PlatformInjector,
     event: InputEvent,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match event {

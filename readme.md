@@ -101,6 +101,48 @@ cargo run -- --hwnd 0x3600008          # 指定窗口
 
 编码器自动选择：`h264_vaapi` → `libx264`
 
+## 音频采集 / 编码
+
+| 平台 | 采集后端 | 示例 |
+|------|----------|------|
+| Linux | pulse / alsa | `cargo run --example 04_audio_capture` |
+| Windows | dshow | 见下方 |
+
+```bash
+# Linux
+cargo run --example 04_audio_capture -- --device default
+cargo run --example 05_audio_encode -- -o out.aac
+```
+
+```powershell
+# Windows：先列出 dshow 音频设备
+ffmpeg -list_devices true -f dshow -i dummy
+
+cargo run --example 04_audio_capture -- --device "麦克风名称"
+cargo run --example 05_audio_encode -- -o out.aac
+```
+
+## 远程反控 + MediaMTX（Linux / Windows）
+
+| 组件 | Linux | Windows |
+|------|-------|---------|
+| MediaMTX | `bash scripts/start-mediamtx.sh` | `scripts\setup-mediamtx-windows.cmd` → `scripts\start-mediamtx.cmd` |
+| 反控服务 | `bash scripts/start-remote-control.sh` | `scripts\start-remote-control.cmd` |
+| 注入 | X11 XTest | SendInput / SetCursorPos |
+
+Windows 使用 **`scripts\*.cmd`**（CMD 或 PowerShell 均可直接运行），无需修改 PowerShell 执行策略。
+
+```cmd
+REM 终端 1：首次下载 MediaMTX，之后只需 start
+scripts\setup-mediamtx-windows.cmd
+scripts\start-mediamtx.cmd
+
+REM 终端 2：反控服务
+scripts\start-remote-control.cmd
+```
+
+文档：[docs/remote-control-phase1.md](docs/remote-control-phase1.md) · [docs/mediamtx-webrtc-web-playback.md](docs/mediamtx-webrtc-web-playback.md)
+
 ## 数据流
 
 **Windows（零拷贝）**

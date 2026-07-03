@@ -2,16 +2,26 @@
 name = "remote-control-server"
 version = "0.1.0"
 edition = "2024"
-description = "WebSocket 远程反控（X11），与 ffmpeg-demo 采集/编码解耦"
+description = "WebSocket 远程反控（Linux X11 / Windows SendInput），与 ffmpeg-demo 采集/编码解耦"
 publish = false
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-x11rb = { version = "0.13", features = ["randr", "xtest"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 axum = { version = "0.7", features = ["ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 tower-http = { version = "0.5", features = ["fs", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(unix)'.dependencies]
+x11rb = { version = "0.13", features = ["randr", "xtest"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

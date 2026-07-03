@@ -1,14 +1,14 @@
-//! 接口 5：AAC 音频编码（Linux → ADTS `.aac`）。
+//! 接口 5：AAC 音频编码（ADTS `.aac`）。
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use ffmpeg_next as ffmpeg;
+use ffmpeg::format::sample::Type;
+use ffmpeg::format::Sample;
 use ffmpeg::frame;
 
-#[cfg(target_os = "linux")]
-use crate::encode::LinuxAudioEncoder;
-#[cfg(target_os = "linux")]
+use crate::encode::AacAudioEncoder;
 use crate::transform::SampleConverter;
 
 #[derive(Debug, Clone)]
@@ -27,7 +27,6 @@ impl AudioEncodeOptions {
         }
     }
 
-    /// 从采集帧推导采样率 / 声道（采集与编码解耦时的推荐用法）。
     pub fn from_frame(output: impl Into<PathBuf>, frame: &frame::Audio) -> Self {
         Self::new(output, frame.rate(), frame.channels())
     }
@@ -56,53 +55,42 @@ impl From<ffmpeg::Error> for AudioEncodeError {
     }
 }
 
-/// 返回当前平台可用的 AAC 编码器名称。
 pub fn list_aac_codecs() -> Vec<&'static str> {
     vec!["aac"]
+}
+
+struct AacEncoderInner {
+    encoder: AacAudioEncoder,
+    converter: Option<SampleConverter>,
+    pcm_frame: frame::Audio,
 }
 
 /// AAC 编码器（输出 ADTS）。
 pub struct AacEncoder {
     output: PathBuf,
-    #[cfg(target_os = "linux")]
-    inner: LinuxAacEncoder,
+    inner: AacEncoderInner,
     codec_name: String,
     frames_written: u64,
 }
 
-#[cfg(target_os = "linux")]
-struct LinuxAacEncoder {
-    encoder: LinuxAudioEncoder,
-    converter: Option<SampleConverter>,
-    pcm_frame: frame::Audio,
-}
-
 impl AacEncoder {
     pub fn open(opts: AudioEncodeOptions) -> Result<Self, AudioEncodeError> {
-        #[cfg(target_os = "linux")]
-        {
-            let encoder = LinuxAudioEncoder::open(
-                &opts.output,
-                opts.sample_rate,
-                opts.channels,
-                "aac",
-            )?;
-            Ok(Self {
-                output: opts.output,
-                inner: LinuxAacEncoder {
-                    encoder,
-                    converter: None,
-                    pcm_frame: frame::Audio::empty(),
-                },
-                codec_name: "aac".into(),
-                frames_written: 0,
-            })
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = opts;
-            Err(AudioEncodeError::Message("仅 Linux 支持 AAC 编码".into()))
-        }
+        let encoder = AacAudioEncoder::open(
+            &opts.output,
+            opts.sample_rate,
+            opts.channels,
+            "aac",
+        )?;
+        Ok(Self {
+            output: opts.output,
+            inner: AacEncoderInner {
+                encoder,
+                converter: None,
+                pcm_frame: frame::Audio::empty(),
+            },
+            codec_name: "aac".into(),
+            frames_written: 0,
+        })
     }
 
     pub fn codec_name(&self) -> &str {
@@ -118,61 +106,48 @@ impl AacEncoder {
     }
 
     pub fn encode_frame(&mut self, frame: &mut frame::Audio) -> Result<(), AudioEncodeError> {
-        #[cfg(target_os = "linux")]
-        {
-            let src_layout = channel_layout(frame.channels());
-            let dst_fmt = Sample::F32(Type::Planar);
-            let dst_layout = src_layout;
-            let dst_rate = frame.rate();
+        let src_layout = channel_layout(frame.channels());
+        let dst_fmt = Sample::F32(Type::Planar);
+        let dst_layout = src_layout;
+        let dst_rate = frame.rate();
 
-            if self.inner.converter.is_none() {
-                self.inner.converter = Some(
-                    SampleConverter::new(
-                        frame.format(),
-                        src_layout,
-                        frame.rate(),
-                        dst_fmt,
-                        dst_layout,
-                        dst_rate,
-                    )
-                    .map_err(AudioEncodeError::from)?,
-                );
-                self.inner.pcm_frame = frame::Audio::empty();
-                eprintln!(
-                    "使用编码器: aac ({:?} {}ch @ {}Hz → F32(Planar))",
+        if self.inner.converter.is_none() {
+            self.inner.converter = Some(
+                SampleConverter::new(
                     frame.format(),
-                    frame.channels(),
-                    frame.rate()
-                );
-            }
+                    src_layout,
+                    frame.rate(),
+                    dst_fmt,
+                    dst_layout,
+                    dst_rate,
+                )
+                .map_err(AudioEncodeError::from)?,
+            );
+            self.inner.pcm_frame = frame::Audio::empty();
+            eprintln!(
+                "使用编码器: aac ({:?} {}ch @ {}Hz → F32(Planar))",
+                frame.format(),
+                frame.channels(),
+                frame.rate()
+            );
+        }
 
-            self.inner
-                .converter
-                .as_mut()
-                .unwrap()
-                .convert(frame, &mut self.inner.pcm_frame)
-                .map_err(AudioEncodeError::from)?;
-            self.inner
-                .encoder
-                .encode_frame(&mut self.inner.pcm_frame)
-                .map_err(AudioEncodeError::from)?;
-            self.frames_written += 1;
-            Ok(())
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = frame;
-            Err(AudioEncodeError::Message("仅 Linux 支持 AAC 编码".into()))
-        }
+        self.inner
+            .converter
+            .as_mut()
+            .unwrap()
+            .convert(frame, &mut self.inner.pcm_frame)
+            .map_err(AudioEncodeError::from)?;
+        self.inner
+            .encoder
+            .encode_frame(&mut self.inner.pcm_frame)
+            .map_err(AudioEncodeError::from)?;
+        self.frames_written += 1;
+        Ok(())
     }
 
     pub fn finish(self) -> Result<(), AudioEncodeError> {
-        #[cfg(target_os = "linux")]
-        {
-            self.inner.encoder.finish().map_err(AudioEncodeError::from)
-        }
-        #[cfg(not(target_os = "linux"))]
-        Err(AudioEncodeError::Message("仅 Linux 支持 AAC 编码".into()))
+        self.inner.encoder.finish().map_err(AudioEncodeError::from)
     }
 }
 

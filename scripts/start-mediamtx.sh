@@ -9,7 +9,8 @@ BIN="${MTX_DIR}/mediamtx"
 
 [[ -x "$BIN" ]] || {
     echo "未找到 MediaMTX，请先下载到 ${MTX_DIR}" >&2
-    echo "  https://github.com/bluenviron/mediamtx/releases/download/v1.19.2/mediamtx_v1.19.2_linux_amd64.tar.gz" >&2
+    echo "  Linux:   https://github.com/bluenviron/mediamtx/releases/download/v1.19.2/mediamtx_v1.19.2_linux_amd64.tar.gz" >&2
+    echo "  Windows: scripts\setup-mediamtx-windows.cmd" >&2
     exit 1
 }
 

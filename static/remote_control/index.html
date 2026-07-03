@@ -34,7 +34,7 @@
     #surface {
       position: relative;
       width: min(100%, 960px);
-      aspect-ratio: 1366 / 768;
+      aspect-ratio: 16 / 9;
       margin: 0 auto;
       background: #000;
       border: 2px solid #2a3344;
@@ -96,6 +96,9 @@
       .then((r) => r.json())
       .then((cfg) => {
         if (cfg.streamUrl) streamFrame.src = resolveStreamUrl(cfg.streamUrl);
+        if (cfg.captureWidth && cfg.captureHeight) {
+          surface.style.aspectRatio = `${cfg.captureWidth} / ${cfg.captureHeight}`;
+        }
       })
       .catch(() => {
         streamFrame.src = resolveStreamUrl("http://127.0.0.1:8889/desktop");

@@ -1,6 +1,11 @@
 # 远程反控 · 阶段 1
 
-WebSocket 鼠标反控（`mousemove` / `click`），与 `ffmpeg-demo` 的采集、编码、`api` **完全解耦**，代码位于独立 crate [`remote-control-server/`](../remote-control-server/)。
+WebSocket 鼠标/键盘反控，与 `ffmpeg-demo` 的采集、编码、`api` **完全解耦**，代码位于独立 crate [`remote-control-server/`](../remote-control-server/)。
+
+| 平台 | 注入方式 |
+|------|----------|
+| Linux | X11 XTest |
+| Windows | SendInput / SetCursorPos（虚拟屏坐标） |
 
 ---
 
@@ -9,18 +14,18 @@ WebSocket 鼠标反控（`mousemove` / `click`），与 `ffmpeg-demo` 的采集�
 ```text
 浏览器 http://host:9000/
   ├─ iframe → MediaMTX WebRTC 视频（8889/desktop）
-  └─ WebSocket ws://host:9000/ws → X11 XTest 注入
+  └─ WebSocket ws://host:9000/ws → 平台输入注入
 ```
 
 | 组件 | 目录 / 命令 | 职责 |
 |------|-------------|------|
 | 视频 | MediaMTX + FFmpeg RTMP | 单向下行，见 [mediamtx-webrtc-web-playback.md](./mediamtx-webrtc-web-playback.md) |
-| 反控 | `remote-control-server/` | WebSocket 收 JSON → X11 鼠标 |
+| 反控 | `remote-control-server/` | WebSocket 收 JSON → 鼠标/键盘 |
 | 控制页 | `static/remote_control/index.html` | 归一化坐标 + WS 发送 |
 
 ---
 
-## 2. 启动步骤
+## 2. 启动步骤（Linux）
 
 ```bash
 # 终端 1：MediaMTX
@@ -36,6 +41,35 @@ bash scripts/start-remote-control.sh
 
 # 浏览器
 # http://127.0.0.1:9000/
+```
+
+## 2b. 启动步骤（Windows）
+
+Windows 使用 **`scripts\*.cmd`**（CMD / PowerShell 均可直接运行）。
+
+```cmd
+REM 终端 1：MediaMTX（首次需 setup 下载二进制）
+scripts\setup-mediamtx-windows.cmd
+scripts\start-mediamtx.cmd
+```
+
+```powershell
+# 终端 2：桌面推流（gfxcapture 输出 d3d11，需 hwdownload 再喂 libx264）
+$env:PATH="local_deps\ffmpeg-n8.1.2-win64-gpl-shared-8.1\bin;$env:PATH"
+ffmpeg -filter_complex "gfxcapture=monitor_idx=0:max_framerate=30,hwdownload,format=bgra" -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 60 -f flv rtmp://127.0.0.1:1935/desktop
+```
+
+若上述硬解路径有问题，可用 CPU 采集（更简单，延迟略高）：
+
+```powershell
+ffmpeg -f gdigrab -framerate 30 -draw_mouse 1 -i desktop -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 60 -f flv rtmp://127.0.0.1:1935/desktop
+```
+
+```cmd
+REM 终端 3：反控服务
+scripts\start-remote-control.cmd
+
+REM 浏览器 http://127.0.0.1:9000/
 ```
 
 局域网访问时可将脚本默认即为 `0.0.0.0:9000`；MediaMTX 需配置 `webrtcAdditionalHosts: ['192.168.x.x']`，并放行防火墙 **9000/TCP**（及 WebRTC **8889/TCP、8189/UDP**）。

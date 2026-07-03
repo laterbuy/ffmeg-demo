@@ -14,7 +14,7 @@ use crate::keysym::browser_to_keysym;
 
 const MOTION_ABSOLUTE: u8 = 0;
 
-pub struct X11MouseInjector {
+pub struct PlatformInjector {
     conn: RustConnection,
     root: u32,
     width: u32,
@@ -22,7 +22,7 @@ pub struct X11MouseInjector {
     keysym_to_keycode: HashMap<u32, u8>,
 }
 
-impl X11MouseInjector {
+impl PlatformInjector {
     pub fn open(display: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (conn, screen_num) = RustConnection::connect(Some(display))?;
         let setup = conn.setup();
@@ -45,14 +45,6 @@ impl X11MouseInjector {
 
     pub fn screen_size(&self) -> (u32, u32) {
         (self.width, self.height)
-    }
-
-    pub fn map_normalized(&self, x: f64, y: f64) -> (i16, i16) {
-        let x = x.clamp(0.0, 1.0);
-        let y = y.clamp(0.0, 1.0);
-        let px = (x * (self.width.saturating_sub(1)) as f64).round() as i16;
-        let py = (y * (self.height.saturating_sub(1)) as f64).round() as i16;
-        (px, py)
     }
 
     pub fn mouse_move_norm(&mut self, x: f64, y: f64) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -107,6 +99,14 @@ impl X11MouseInjector {
         key: &str,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.key_event(KEY_RELEASE_EVENT, code, key)
+    }
+
+    fn map_normalized(&self, x: f64, y: f64) -> (i16, i16) {
+        let x = x.clamp(0.0, 1.0);
+        let y = y.clamp(0.0, 1.0);
+        let px = (x * (self.width.saturating_sub(1)) as f64).round() as i16;
+        let py = (y * (self.height.saturating_sub(1)) as f64).round() as i16;
+        (px, py)
     }
 
     fn key_event(

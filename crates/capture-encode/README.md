@@ -35,4 +35,5 @@ cargo run -p ffmpeg-demo -- capture -m 0 -o out.h264
 ## 文档
 
 - [Linux 最小 FFmpeg 构建](../../docs/capture-encode/linux-minimal-ffmpeg-build.md)
+- [Windows 最小 FFmpeg 构建](../../docs/capture-encode/windows-minimal-ffmpeg-build.md)
 - [Windows 零拷贝采集编码设计](../../docs/capture-encode/win-zero-copy-design.md)

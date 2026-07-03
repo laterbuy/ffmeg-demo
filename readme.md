@@ -17,19 +17,22 @@ cargo run -p ffmpeg-demo -- --help
 ## 子命令
 
 ```bash
+# 联调（推荐）：MediaMTX + 远程反控，无参数时默认
+cargo run -p ffmpeg-demo
+cargo run -p ffmpeg-demo -- --with-stream           # 含推流（cargo 参数后须加 --）
+cargo run -p ffmpeg-demo -- run --with-stream       # 同上
+
 # 采集 / 编码（可省略 capture）
 cargo run -p ffmpeg-demo -- --list-sources
 cargo run -p ffmpeg-demo -- capture -m 0 -o out.h264
 
-# MediaMTX
+# 单独启动
 cargo run -p ffmpeg-demo -- mediamtx setup    # Windows 首次
 cargo run -p ffmpeg-demo -- mediamtx start
-
-# 远程反控
 cargo run -p ffmpeg-demo -- remote-control
 ```
 
-脚本（内部调用上述命令）：`scripts/start-mediamtx.*`、`scripts/start-remote-control.*`
+脚本：`scripts/start-stack.*`（一键联调）、`scripts/start-mediamtx.*`、`scripts/start-remote-control.*`
 
 ## 环境变量（Windows）
 
@@ -56,13 +59,17 @@ let mut cap = Capturer::open(SourceRef::monitor(0), CaptureOptions::new())?;
 let mut enc = H264Encoder::open(EncodeOptions::from_frame("out.h264", &frame, 30))?;
 ```
 
-## 联调（三终端）
+## 联调
 
 ```cmd
-scripts\start-mediamtx.cmd
-scripts\start-remote-control.cmd
+REM 一键（MediaMTX + 反控）
+scripts\start-stack.cmd
+
+REM 含桌面推流
+set WITH_STREAM=1
+scripts\start-stack.cmd
 ```
 
-推流与浏览器访问见 [docs/remote-control/phase1.md](docs/remote-control/phase1.md)。
+也可分终端单独启动 `scripts\start-mediamtx.cmd` 与 `scripts\start-remote-control.cmd`。推流与浏览器访问见 [docs/remote-control/phase1.md](docs/remote-control/phase1.md)。
 
 完整文档索引：[docs/README.md](docs/README.md)

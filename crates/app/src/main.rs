@@ -1,6 +1,7 @@
 //! 桌面采集 / 流媒体 / 远程反控 — 统一入口。
 
 mod capture;
+mod serve;
 
 use std::env;
 use std::process;
@@ -19,24 +20,30 @@ fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<String> = env::args().collect();
 
     if args.len() < 2 {
-        print_root_help();
-        return Ok(());
+        return serve::run(&[]);
     }
 
-    match args[1].as_str() {
-        "capture" => capture::run(&args[2..]).map_err(map_err)?,
-        "mediamtx" => run_mediamtx_cmd(&args[2..])?,
-        "remote-control" => run_remote_control_cmd(&args[2..])?,
-        "help" | "--help" | "-h" => print_root_help(),
+    let first = args[1].as_str();
+    if first == "run" || serve::is_serve_flag(first) {
+        let serve_args = if first == "run" { &args[2..] } else { &args[1..] };
+        return serve::run(serve_args);
+    }
+
+    match first {
+        "capture" => capture::run(&args[2..]).map_err(map_err),
+        "mediamtx" => run_mediamtx_cmd(&args[2..]),
+        "remote-control" => run_remote_control_cmd(&args[2..]),
+        "help" | "--help" | "-h" => {
+            print_root_help();
+            Ok(())
+        }
         other if is_subcommand(other) => {
             eprintln!("未知子命令: {other}");
             print_root_help();
             process::exit(1);
         }
-        _ => capture::run(&args[1..]).map_err(map_err)?,
+        _ => capture::run(&args[1..]).map_err(map_err),
     }
-
-    Ok(())
 }
 
 fn map_err(e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error + Send + Sync> {
@@ -44,7 +51,7 @@ fn map_err(e: Box<dyn std::error::Error>) -> Box<dyn std::error::Error + Send + 
 }
 
 fn is_subcommand(s: &str) -> bool {
-    matches!(s, "capture" | "mediamtx" | "remote-control")
+    matches!(s, "run" | "capture" | "mediamtx" | "remote-control")
 }
 
 fn run_mediamtx_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -118,16 +125,20 @@ fn print_root_help() {
         r#"ffmpeg-demo — 桌面采集 / 流媒体 / 远程反控
 
 子命令:
-  capture          屏幕/窗口采集与 H.264 编码（默认，可省略子命令名）
+  run              一键启动 MediaMTX + 远程反控（无参数时默认）
+  capture          屏幕/窗口采集与 H.264 编码
   mediamtx         MediaMTX 流媒体网关（setup | start）
-  remote-control   WebSocket 鼠标/键盘反控服务
+  remote-control   仅启动 WebSocket 反控服务
 
-示例:
+联调（推荐）:
+  cargo run -p ffmpeg-demo                              # 默认 run
+  cargo run -p ffmpeg-demo -- --with-stream             # 含推流（注意 cargo 需 --）
+  cargo run -p ffmpeg-demo -- run --with-stream         # 同上，显式子命令
+
+其他示例:
   ffmpeg-demo --list-sources
   ffmpeg-demo capture -m 0 -o out.h264
-  ffmpeg-demo mediamtx setup          # Windows 首次下载
-  ffmpeg-demo mediamtx start
-  ffmpeg-demo remote-control
+  ffmpeg-demo mediamtx setup
 
 文档:
   crates/capture-encode/README.md

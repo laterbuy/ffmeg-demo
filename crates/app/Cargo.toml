@@ -14,5 +14,5 @@ path = "src/main.rs"
 capture-encode = { path = "../capture-encode" }
 mediamtx-service = { path = "../mediamtx-service" }
 remote-control-server = { path = "../remote-control-server" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 ffmpeg-next = "8.1.0"

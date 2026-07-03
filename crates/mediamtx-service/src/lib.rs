@@ -71,6 +71,13 @@ pub fn setup() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 
 pub fn run_blocking() -> Result<ExitStatus, Box<dyn std::error::Error + Send + Sync>> {
+    let mut child = spawn()?;
+    let status = child.wait()?;
+    Ok(status)
+}
+
+/// 后台启动 MediaMTX 子进程（供 `ffmpeg-demo run` 联调栈使用）。
+pub fn spawn() -> Result<std::process::Child, Box<dyn std::error::Error + Send + Sync>> {
     if !is_installed() {
         eprintln!("MediaMTX not found at {}", binary_path().display());
         #[cfg(windows)]
@@ -84,15 +91,15 @@ pub fn run_blocking() -> Result<ExitStatus, Box<dyn std::error::Error + Send + S
 
     let bin = binary_path();
     let cfg = config_path();
-    let status = Command::new(&bin)
+    let child = Command::new(&bin)
         .arg(&cfg)
         .current_dir(install_dir())
-        .stdin(Stdio::inherit())
+        .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()?;
+        .spawn()?;
 
-    Ok(status)
+    Ok(child)
 }
 
 #[derive(Debug, Clone)]

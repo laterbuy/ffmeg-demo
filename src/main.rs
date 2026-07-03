@@ -1,15 +1,9 @@
-mod capture;
-mod d3d11;
-mod gpu_convert;
-mod hw_encode;
-mod pipeline;
-
 use std::env;
 use std::path::PathBuf;
 
-use capture::{CaptureConfig, CaptureTarget};
+use ffmpeg_demo::capture::{CaptureConfig, CaptureTarget};
+use ffmpeg_demo::pipeline::{CapturePipeline, PipelineConfig};
 use ffmpeg_next as ffmpeg;
-use pipeline::{CapturePipeline, PipelineConfig};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     ffmpeg::init()?;
@@ -26,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut pipeline = CapturePipeline::new(config)?;
-    println!("Filter graph:\n{}", pipeline.filter_dump());
+    println!("Pipeline:\n{}", pipeline.filter_dump());
 
     let written = pipeline.run()?;
     println!("已编码 {written} 帧到 {}", output.display());
@@ -41,6 +35,8 @@ fn parse_args() -> Result<(CaptureConfig, PathBuf, u64, Option<String>), String>
     let mut max_frames = 60u64;
     let mut output = PathBuf::from("output.h264");
     let mut codec_name: Option<String> = None;
+    #[cfg(target_os = "linux")]
+    let mut display = env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
 
     let mut i = 1;
     while i < args.len() {
@@ -51,6 +47,10 @@ fn parse_args() -> Result<(CaptureConfig, PathBuf, u64, Option<String>), String>
             "--hwnd" => {
                 hwnd = Some(parse_hwnd(&next_arg(&args, &mut i, "hwnd")?)?);
                 monitor = None;
+            }
+            #[cfg(target_os = "linux")]
+            "--display" | "-d" => {
+                display = next_arg(&args, &mut i, "display")?;
             }
             "--fps" | "-f" => {
                 max_framerate = parse_u32(&args, &mut i, "fps")?;
@@ -82,6 +82,8 @@ fn parse_args() -> Result<(CaptureConfig, PathBuf, u64, Option<String>), String>
     let capture = CaptureConfig {
         target,
         max_framerate,
+        #[cfg(target_os = "linux")]
+        display,
     };
 
     Ok((capture, output, max_frames, codec_name))
@@ -109,38 +111,66 @@ fn parse_u64(args: &[String], i: &mut usize, name: &str) -> Result<u64, String> 
 fn parse_hwnd(s: &str) -> Result<u64, String> {
     let s = s.trim();
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16).map_err(|_| format!("无效 hwnd: {s}"))
+        u64::from_str_radix(hex, 16).map_err(|_| format!("无效窗口 ID: {s}"))
     } else {
         s.parse::<u64>()
-            .map_err(|_| format!("无效 hwnd: {s}（可用十进制或 0x 前缀）"))
+            .map_err(|_| format!("无效窗口 ID: {s}（可用十进制或 0x 前缀）"))
     }
 }
 
 fn print_help() {
+    #[cfg(windows)]
+    print_help_windows();
+    #[cfg(target_os = "linux")]
+    print_help_linux();
+}
+
+#[cfg(windows)]
+fn print_help_windows() {
     eprintln!(
         r#"用法: ffmpeg-demo [选项]
 
-零拷贝：gfxcapture → BGRA→NV12 → H.264 裸流
+Windows 零拷贝：gfxcapture → BGRA→NV12 → H.264 裸流
 
 采集目标（默认：显示器 0）:
   -m, --monitor IDX       捕获显示器索引
-      --hwnd HANDLE       捕获窗口（HWND，十进制或 0x 十六进制）
+      --hwnd HANDLE       捕获窗口（HWND）
 
 其它:
   -f, --fps N             最大采集帧率（默认 30）
   -n, --frames N          编码帧数（默认 60）
   -o, --output PATH       输出 .h264 路径（默认 output.h264）
-  -c, --codec NAME        指定编码器：amf / nvenc / mf（默认按 GPU 自动选择）
+  -c, --codec NAME        amf / nvenc / mf（默认按 GPU 自动选择）
   -h, --help              显示帮助
 
-编码器（d3d11/NV12 零拷贝）:
-  AMD     → h264_amf
-  NVIDIA  → h264_nvenc
-  Intel   → h264_mf
+编码器: AMD→h264_amf  NVIDIA→h264_nvenc  Intel→h264_mf
+"#
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn print_help_linux() {
+    eprintln!(
+        r#"用法: ffmpeg-demo [选项]
+
+Linux X11：x11grab 采集 + 独立 H.264 编码（YUV420P）
+
+采集目标（默认：显示器 0）:
+  -d, --display DISP      X11 DISPLAY（默认 $DISPLAY 或 :0）
+  -m, --monitor IDX       显示器索引（XRandR，0 起）
+      --hwnd ID           X11 窗口 ID（十进制或 0x 十六进制）
+
+其它:
+  -f, --fps N             采集帧率（默认 30）
+  -n, --frames N          编码帧数（默认 60）
+  -o, --output PATH       输出 .h264 路径
+  -c, --codec NAME        vaapi / nvenc / x264
+  -h, --help              显示帮助
 
 示例:
-  ffmpeg-demo --hwnd 0x123456
-  ffmpeg-demo --hwnd 0x123456 -f 60 -n 300 -o window.h264
+  cargo run --example list_windows          # 列出显示器与窗口 ID
+  ffmpeg-demo -m 1                            # 第二块屏
+  ffmpeg-demo --hwnd 0x3600008
 "#
     );
 }

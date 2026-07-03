@@ -5,8 +5,8 @@ use ffmpeg::{filter, frame};
 
 use crate::capture::CaptureConfig;
 use crate::d3d11::{D3d11Device, D3d11Frame};
+use crate::encode::HwVideoEncoder;
 use crate::gpu_convert::{ConvertError, D3d11BgraToNv12};
-use crate::hw_encode::HwVideoEncoder;
 
 struct FilterGraph {
     graph: filter::Graph,
@@ -18,7 +18,7 @@ impl FilterGraph {
 
         let mut graph = filter::Graph::new();
         graph.add(&filter::find("buffersink").unwrap(), "gpu_out", "")?;
-        let spec = format!("{}[gpu_out]", capture.filter_spec());
+        let spec = format!("{}[gpu_out]", capture.capture_spec());
         graph.input("gpu_out", 0)?.parse(&spec)?;
         graph.validate()?;
 
@@ -45,7 +45,7 @@ pub struct PipelineConfig {
     pub codec_name: Option<String>,
 }
 
-/// 零拷贝：gfxcapture d3d11 → BGRA→NV12（VPP/shader）→ H.264 裸流。
+/// Windows：gfxcapture d3d11 零拷贝 → NV12 → H.264 裸流。
 pub struct CapturePipeline {
     graph: FilterGraph,
     device: Option<D3d11Device>,
@@ -77,7 +77,9 @@ impl CapturePipeline {
         while count < max_frames {
             match self.graph.pull_frame(&mut src_frame) {
                 Ok(()) => {}
-                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::util::error::EAGAIN => continue,
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::util::error::EAGAIN => {
+                    continue;
+                }
                 Err(ffmpeg::Error::Eof) => break,
                 Err(e) => return Err(e.into()),
             }

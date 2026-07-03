@@ -1,9 +1,9 @@
-# Win 系统零拷贝采集编码设计
+# 桌面采集编码设计（Windows / Linux X11）
 
-> **文档版本**：1.0  
+> **文档版本**：1.1  
 > **项目**：ffmpeg-demo  
 > **状态**：已实现  
-> **平台**：Windows 10 / 11，FFmpeg 8.1+
+> **平台**：Windows 10/11（WGC 零拷贝）、Linux X11（x11grab + 独立编码）
 
 ---
 
@@ -32,24 +32,21 @@ gfxcapture (WGC, d3d11 BGRA)
 
 ---
 
-## 2. 采集方案选型
+## 2. 采集方案
 
-### 2.1 Windows 常见采集方式
+### 2.1 Windows：gfxcapture（WGC）
 
-| 方案 | API | 输出 | 零拷贝 | 说明 |
-|------|-----|------|--------|------|
-| **WGC** | `Windows.Graphics.Capture` | 合成器纹理 | ✅（d3d11） | **本项目选用** |
-| DXGI Desktop Duplication | `IDXGIOutputDuplication` | 桌面纹理 | ✅ | 仅整屏，无窗口级 API |
-| GDI BitBlt | `BitBlt` | 系统内存 | ❌ | 需关硬件加速，有性能损耗 |
-| ddagrab | DDA | d3d11 | ✅ | FFmpeg 滤镜，偏整屏 |
+FFmpeg 8.x **gfxcapture** 滤镜，底层为 **Windows Graphics.Capture (WGC)**：
 
-### 2.2 选用 gfxcapture（WGC）的原因
+| 项 | 说明 |
+|----|------|
+| API | `Windows.Graphics.Capture` |
+| 输出 | `AV_PIX_FMT_D3D11`（BGRA，GPU 零拷贝） |
+| 采集目标 | 显示器（`monitor_idx`）/ 窗口（`hwnd`） |
 
-FFmpeg 8.x 的 `gfxcapture` 滤镜封装 WGC，具备：
+特性：
 
-- 直接输出 `AV_PIX_FMT_D3D11` 硬件帧（BGRA）
-- 支持 **显示器**（`monitor_idx`）和 **窗口**（`hwnd`）
-- 与 FFmpeg 硬编 d3d11 输入天然衔接
+- 与 d3d11 硬编输入直接衔接，无需 `hwdownload`
 - Win11 默认无黄色边框（未启用 `display_border`；系统可关闭截图边框）
 
 等价 FFmpeg 命令：
@@ -58,9 +55,9 @@ FFmpeg 8.x 的 `gfxcapture` 滤镜封装 WGC，具备：
 -filter_complex "gfxcapture=monitor_idx=0:max_framerate=30"
 ```
 
-### 2.3 采集配置
+### 2.2 采集配置
 
-实现位于 `src/capture.rs`：
+实现位于 `src/capture/windows.rs`：
 
 | 目标 | CLI | gfxcapture 参数 |
 |------|-----|-----------------|
@@ -335,20 +332,95 @@ cargo run -- --codec nvenc             # 强制 NVENC
 
 ---
 
-## 12. 依赖
+## 12. Linux X11 路径（采集 / 编码分离）
+
+### 12.1 设计思路
+
+Linux 下 X11 桌面协议通过 FFmpeg **`x11grab`** 输入设备采集，帧为 CPU 内存（常见 `bgr0`/`rgb0`）。与 Windows 相同，**采集与编码在代码上解耦**：
+
+```
+X11Capture (x11grab)          LinuxVideoEncoder
+       │                              ▲
+       │  BGRA/RGB                    │ YUV420P
+       └────── swscale ───────────────┘
+```
+
+| 模块 | 文件 | 职责 |
+|------|------|------|
+| 采集 | `capture/linux.rs` → `X11Capture` | 打开 x11grab，解码输出帧 |
+| 转换 | `pipeline/linux.rs` | swscale → YUV420P |
+| 编码 | `encode/linux.rs` → `LinuxVideoEncoder` | H.264 裸流 |
+
+### 12.2 采集配置
+
+| 目标 | CLI | x11grab 行为 |
+|------|-----|--------------|
+| 显示器 N | `--monitor N` | XRandR 取区域 → `grab_x/grab_y/video_size` |
+| 窗口 | `--hwnd 0x...` | `window_id` |
+| DISPLAY | `--display :0` | 输入 URL（默认 `$DISPLAY`） |
+
+列举显示器与窗口：
+
+```bash
+cargo run --example list_windows
+cargo run --example list_windows -- :1
+```
+
+### 12.3 编码器回退
+
+`LinuxVideoEncoder::open_auto` 依次尝试：
+
+1. `h264_vaapi`（Intel/AMD 核显/独显，需 FFmpeg 编入）
+2. `h264_nvenc`（NVIDIA）
+3. `libx264`（软件兜底）
+
+CLI：`--codec vaapi|nvenc|x264`
+
+### 12.4 主循环（Linux）
+
+```
+X11Capture::open
+loop:
+  read_frame (x11grab)
+  swscale → YUV420P
+  [首帧] LinuxVideoEncoder::open_auto
+  encode_frame → .h264
+```
+
+### 12.5 运行示例
+
+```bash
+cargo run -- --display :0.0
+cargo run -- --hwnd 0x3600008 -f 30 -n 120
+cargo run -- --codec x264 -o screen.h264
+```
+
+### 12.6 与 Windows 差异
+
+| 项目 | Windows | Linux X11 |
+|------|---------|-----------|
+| 采集 API | WGC / gfxcapture | x11grab |
+| 像素路径 | GPU 纹理零拷贝 | CPU → swscale |
+| 编码输入 | d3d11 / NV12 | YUV420P |
+| 硬编 | AMF / NVENC / MF | VAAPI / NVENC / x264 |
+
+---
+
+## 13. 依赖
 
 | 组件 | 版本 |
 |------|------|
 | Rust | edition 2024 |
 | ffmpeg-next / ffmpeg-sys-next | 8.1.0 |
-| windows crate | 0.58 |
-| FFmpeg 预编译 | `local_deps/ffmpeg-n8.1.2-win64-gpl-shared-8.1` |
+| windows crate | 0.58（仅 Windows） |
+| FFmpeg | 8.1+，Linux 需 `--enable-libx264`、可选 vaapi/nvenc |
 
 ---
 
-## 13. 参考
+## 14. 参考
 
-- [FFmpeg gfxcapture](https://ffmpeg.org/ffmpeg-filters.html#gfxcapture)
+- [FFmpeg gfxcapture](https://ffmpeg.org/ffmpeg-filters.html#gfxcapture)（Windows）
+- [FFmpeg x11grab](https://ffmpeg.org/ffmpeg-devices.html#x11grab)（Linux）
 - Windows Graphics Capture API
 - FFmpeg D3D11VA 硬件帧上下文
 - 项目 README：[readme.md](../readme.md)

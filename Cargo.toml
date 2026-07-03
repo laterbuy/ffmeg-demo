@@ -7,6 +7,8 @@ build = "build.rs"
 [dependencies]
 ffmpeg-next = "8.1.0"
 ffmpeg-sys-next = "8.1.0"
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
@@ -17,3 +19,9 @@ windows = { version = "0.58", features = [
     "Win32_Security",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[[example]]
+name = "list_windows"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["randr"] }

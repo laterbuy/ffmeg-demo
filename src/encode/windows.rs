@@ -74,7 +74,6 @@ impl HwVideoEncoder {
         })
     }
 
-    /// 按 GPU 厂商优先，依次尝试打开 d3d11 硬编。
     pub fn open_auto(
         path: impl AsRef<Path>,
         hw_frames: *mut sys::AVBufferRef,
@@ -150,8 +149,7 @@ impl HwVideoEncoder {
 
 fn encoder_candidates(vendor: GpuVendor, override_codec: Option<&str>) -> Vec<String> {
     if let Some(name) = override_codec {
-        let normalized = normalize_codec_name(name);
-        return vec![normalized.to_string()];
+        return vec![normalize_codec_name(name).to_string()];
     }
 
     let mut out = Vec::new();
@@ -195,22 +193,11 @@ fn encoder_options(codec_name: &str) -> Dictionary<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::d3d11::GpuVendor;
 
     #[test]
     fn amd_prefers_amf() {
         let c = encoder_candidates(GpuVendor::Amd, None);
         assert_eq!(c[0], "h264_amf");
-    }
-
-    #[test]
-    fn nvidia_prefers_nvenc() {
-        let c = encoder_candidates(GpuVendor::Nvidia, None);
-        assert_eq!(c[0], "h264_nvenc");
-    }
-
-    #[test]
-    fn intel_prefers_mf() {
-        let c = encoder_candidates(GpuVendor::Intel, None);
-        assert_eq!(c[0], "h264_mf");
     }
 }

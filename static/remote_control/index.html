@@ -2,6 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>桌面反控 · 阶段 1</title>
   <style>
@@ -46,14 +48,38 @@
     }
     #surface:focus { border-color: #3d6f9a; }
     #surface.control-off { cursor: default; }
-    #stream {
+    #streamVideo {
       position: absolute;
       inset: 0;
       width: 100%;
       height: 100%;
-      border: 0;
+      object-fit: contain;
+      background: #000;
       pointer-events: none;
     }
+    #streamOverlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.6rem;
+      background: rgba(0, 0, 0, 0.55);
+      color: #e8eaed;
+      font-size: 0.875rem;
+      pointer-events: none;
+    }
+    #streamOverlay[hidden] { display: none; }
+    .stream-spinner {
+      width: 28px;
+      height: 28px;
+      border: 3px solid #3a4458;
+      border-top-color: #9be7b3;
+      border-radius: 50%;
+      animation: stream-spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes stream-spin { to { transform: rotate(360deg); } }
     #hint {
       margin-top: 0.75rem;
       font-size: 0.8rem;
@@ -67,12 +93,17 @@
   <h1>桌面反控（WebSocket + X11）</h1>
   <div class="bar">
     <span id="wsStatus" class="pill">WS 连接中…</span>
+    <span id="streamStatus" class="pill">画面加载中…</span>
     <label><input type="checkbox" id="controlEnabled" checked> 启用控制</label>
     <span id="coords" class="pill">—</span>
   </div>
 
   <div id="surface" tabindex="0">
-    <iframe id="stream" title="MediaMTX WebRTC" allow="autoplay; fullscreen"></iframe>
+    <video id="streamVideo" autoplay muted playsinline disablepictureinpicture></video>
+    <div id="streamOverlay">
+      <span class="stream-spinner"></span>
+      <span id="streamOverlayText">等待推流…</span>
+    </div>
   </div>
 
   <p id="hint">
@@ -84,24 +115,365 @@
 
   <script>
     const wsStatus = document.getElementById("wsStatus");
+    const streamStatus = document.getElementById("streamStatus");
     const coordsEl = document.getElementById("coords");
     const surface = document.getElementById("surface");
-    const streamFrame = document.getElementById("stream");
+    const streamVideo = document.getElementById("streamVideo");
+    const streamOverlay = document.getElementById("streamOverlay");
+    const streamOverlayText = document.getElementById("streamOverlayText");
     const controlEnabled = document.getElementById("controlEnabled");
 
     let ws = null;
     let wsUrl = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+    let configuredStreamUrl = "";
+    let streamPublisherReady = false;
+    let streamPollTimer = null;
+    let streamReader = null;
+    let streamStarted = false;
+    let streamGotTrack = false;
+    let streamPlaying = false;
+    let streamTrackAt = 0;
+    let streamDbgTimer = null;
+
+    const STREAM_PAGE_VERSION = "20260704-official-min";
+    const STREAM_DBG = true;
+
+    streamDbg("page loaded", STREAM_PAGE_VERSION);
+
+    function streamDbg(...args) {
+      if (!STREAM_DBG) return;
+      console.log("[stream]", ...args);
+    }
+
+    function streamSnap(label) {
+      const ms = streamTrackAt ? Date.now() - streamTrackAt : 0;
+      const READY = ["HAVE_NOTHING", "HAVE_METADATA", "HAVE_CURRENT_DATA", "HAVE_FUTURE_DATA", "HAVE_ENOUGH_DATA"];
+      const NET = ["EMPTY", "IDLE", "LOADING", "NO_SOURCE"];
+      const tracks = streamVideo.srcObject
+        ? streamVideo.srcObject.getVideoTracks().map((t) => {
+            const info = {
+              id: t.id,
+              kind: t.kind,
+              readyState: t.readyState,
+              muted: t.muted,
+              enabled: t.enabled,
+            };
+            try { info.settings = t.getSettings(); } catch (_) {}
+            return info;
+          })
+        : [];
+      streamDbg(label, {
+        publisherReady: streamPublisherReady,
+        started: streamStarted,
+        gotTrack: streamGotTrack,
+        playing: streamPlaying,
+        sinceTrackMs: streamGotTrack ? ms : null,
+        video: {
+          readyState: streamVideo.readyState,
+          readyStateName: READY[streamVideo.readyState] ?? "?",
+          paused: streamVideo.paused,
+          networkState: streamVideo.networkState,
+          networkStateName: NET[streamVideo.networkState] ?? "?",
+          currentTime: streamVideo.currentTime,
+          videoWidth: streamVideo.videoWidth,
+          videoHeight: streamVideo.videoHeight,
+          error: streamVideo.error
+            ? { code: streamVideo.error.code, message: streamVideo.error.message }
+            : null,
+        },
+        tracks,
+        whep: configuredStreamUrl ? whepUrlFromConfig() : null,
+      });
+    }
+
+    async function pollMediamtxDiag() {
+      try {
+        const r = await fetch("/mediamtx-diag");
+        if (!r.ok) {
+          streamDbg("mediamtx diag http", r.status);
+          return;
+        }
+        const data = await r.json();
+        const path = data.path;
+        const session = data.webrtc?.items?.[0];
+        streamDbg("mediamtx diag", {
+          path: path ? {
+            ready: path.ready,
+            bytesReceived: path.bytesReceived,
+            bytesSent: path.bytesSent,
+            tracks: path.tracks2,
+            source: path.source?.type,
+          } : null,
+          webrtc: session ? {
+            id: session.id,
+            peerConnectionEstablished: session.peerConnectionEstablished,
+            outboundRTPPackets: session.outboundRTPPackets,
+            outboundFramesDiscarded: session.outboundFramesDiscarded,
+            rtpPacketsLost: session.rtpPacketsLost,
+            bytesSent: session.bytesSent,
+          } : null,
+        });
+      } catch (e) {
+        streamDbg("mediamtx diag fail", e);
+      }
+    }
+
+    function startStreamDbgHeartbeat() {
+      if (streamDbgTimer) clearInterval(streamDbgTimer);
+      streamDbgTimer = setInterval(() => {
+        if (!streamGotTrack || streamPlaying) return;
+        streamSnap("heartbeat 仍缓冲中");
+        pollMediamtxDiag();
+      }, 5000);
+    }
+
+    function stopStreamDbgHeartbeat() {
+      if (streamDbgTimer) {
+        clearInterval(streamDbgTimer);
+        streamDbgTimer = null;
+      }
+    }
+
+    function setStreamStatus(ok, text) {
+      streamStatus.textContent = text;
+      streamStatus.className = "pill " + (ok ? "ok" : ok === false ? "err" : "");
+    }
+
+    function showOverlay(text) {
+      streamOverlayText.textContent = text;
+      streamOverlay.hidden = false;
+    }
+
+    function hideOverlay() {
+      streamOverlay.hidden = true;
+    }
+
+    function whepUrlFromConfig() {
+      const page = new URL(resolveStreamUrl(configuredStreamUrl));
+      // 必须以 / 结尾，否则 new URL("whep", ".../desktop") → /whep（404）
+      if (!page.pathname.endsWith("/")) {
+        page.pathname += "/";
+      }
+      const whep = new URL("whep", page);
+      whep.searchParams.set("muted", "true");
+      whep.searchParams.set("autoplay", "true");
+      return whep.toString();
+    }
+
+    function readerJsUrl() {
+      const page = new URL(resolveStreamUrl(configuredStreamUrl));
+      return `${page.origin}/reader.js`;
+    }
+
+    function ensureReaderJs() {
+      return new Promise((resolve, reject) => {
+        if (window.MediaMTXWebRTCReader) {
+          resolve();
+          return;
+        }
+        const script = document.createElement("script");
+        script.src = readerJsUrl();
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error("无法加载 MediaMTX reader.js"));
+        document.head.appendChild(script);
+      });
+    }
+
+    function stopStream() {
+      streamDbg("stopStream");
+      stopStreamDbgHeartbeat();
+      if (streamReader) {
+        streamReader.close();
+        streamReader = null;
+      }
+      streamVideo.pause();
+      streamVideo.srcObject = null;
+      streamStarted = false;
+      streamPlaying = false;
+      streamGotTrack = false;
+    }
+
+    async function startStream() {
+      if (!configuredStreamUrl || !streamPublisherReady || streamStarted) {
+        streamDbg("startStream skip", {
+          configuredStreamUrl,
+          streamPublisherReady,
+          streamStarted,
+        });
+        return;
+      }
+
+      const whepUrl = whepUrlFromConfig();
+      streamDbg("startStream", { whepUrl, readerJs: readerJsUrl() });
+      streamSnap("startStream");
+
+      streamStarted = true;
+      streamGotTrack = false;
+      streamPlaying = false;
+      showOverlay("WebRTC 连接中…");
+      setStreamStatus(null, "画面连接中…");
+
+      try {
+        await ensureReaderJs();
+        streamDbg("reader.js 已加载");
+        streamReader = new MediaMTXWebRTCReader({
+          url: whepUrl,
+          onError: (err) => {
+            streamDbg("reader onError", err);
+            streamSnap("reader-error");
+            showOverlay(err);
+            setStreamStatus(null, "画面重连中…");
+          },
+          onTrack: (evt) => {
+            const track = evt.track;
+            streamDbg("reader onTrack", {
+              kind: track?.kind,
+              id: track?.id,
+              readyState: track?.readyState,
+              muted: track?.muted,
+              streams: evt.streams?.length,
+            });
+            if (track?.kind !== "video") {
+              streamDbg("reader onTrack ignored (non-video)");
+              return;
+            }
+            streamTrackAt = Date.now();
+            streamGotTrack = true;
+            streamVideo.srcObject = evt.streams[0];
+            streamVideo.muted = true;
+            showOverlay("缓冲中…");
+            setStreamStatus(null, "缓冲中…");
+            startStreamDbgHeartbeat();
+            streamSnap("onTrack-video");
+            track.addEventListener("ended", () => {
+              streamDbg("video track ended");
+              streamGotTrack = false;
+              streamPlaying = false;
+              showOverlay("画面中断，等待重连…");
+              setStreamStatus(null, "画面重连中…");
+            });
+            streamVideo.play()
+              .then(() => streamDbg("video.play() ok onTrack"))
+              .catch((e) => streamDbg("video.play() fail onTrack", e));
+          },
+        });
+      } catch (e) {
+        streamDbg("startStream exception", e);
+        streamSnap("start-exception");
+        streamStarted = false;
+        showOverlay(String(e));
+        setStreamStatus(false, "画面加载失败");
+      }
+    }
+
+    streamVideo.addEventListener("playing", () => {
+      streamDbg("video event: playing");
+      streamSnap("playing");
+      streamPlaying = true;
+      hideOverlay();
+      setStreamStatus(true, "画面播放中");
+      stopStreamDbgHeartbeat();
+    });
+
+    streamVideo.addEventListener("waiting", () => {
+      streamDbg("video event: waiting");
+      if (streamGotTrack && !streamPlaying) {
+        showOverlay("缓冲中…");
+        setStreamStatus(null, "缓冲中…");
+      }
+    });
+
+    streamVideo.addEventListener("stalled", () => {
+      streamDbg("video event: stalled");
+      streamSnap("stalled");
+    });
+
+    streamVideo.addEventListener("loadedmetadata", () => {
+      streamDbg("video event: loadedmetadata", {
+        w: streamVideo.videoWidth,
+        h: streamVideo.videoHeight,
+      });
+      streamSnap("loadedmetadata");
+    });
+
+    streamVideo.addEventListener("loadeddata", () => {
+      streamDbg("video event: loadeddata");
+      streamSnap("loadeddata");
+    });
+
+    streamVideo.addEventListener("canplay", () => {
+      streamDbg("video event: canplay");
+      streamSnap("canplay");
+    });
+
+    streamVideo.addEventListener("error", () => {
+      const err = streamVideo.error;
+      streamDbg("video event: error", err
+        ? { code: err.code, message: err.message }
+        : "unknown");
+      streamSnap("video-error");
+    });
+
+    async function pollStreamReady() {
+      try {
+        const r = await fetch("/stream-ready");
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const { ready } = await r.json();
+        streamDbg("poll /stream-ready", { ready });
+        if (ready) {
+          const firstReady = !streamPublisherReady;
+          streamPublisherReady = true;
+          if (firstReady) {
+            streamDbg("推流首次就绪，连接 WHEP");
+            setStreamStatus(null, "推流已就绪，连接画面…");
+            startStream();
+          }
+        } else {
+          if (streamPublisherReady || streamPlaying || streamGotTrack) {
+            streamDbg("推流中断");
+            streamPublisherReady = false;
+            stopStream();
+            showOverlay("等待推流…");
+            setStreamStatus(null, "等待推流…");
+          }
+        }
+      } catch (e) {
+        streamDbg("poll /stream-ready 失败", e);
+        if (streamPublisherReady || streamPlaying || streamGotTrack) {
+          streamPublisherReady = false;
+          stopStream();
+        }
+        setStreamStatus(false, "推流状态未知");
+        showOverlay("无法查询推流状态");
+      }
+    }
+
+    window.addEventListener("beforeunload", () => {
+      if (streamReader) streamReader.close();
+    });
 
     fetch("/config.json")
       .then((r) => r.json())
       .then((cfg) => {
-        if (cfg.streamUrl) streamFrame.src = resolveStreamUrl(cfg.streamUrl);
+        configuredStreamUrl = cfg.streamUrl || "http://127.0.0.1:8889/desktop";
+        streamDbg("config.json", {
+          streamUrl: configuredStreamUrl,
+          resolved: resolveStreamUrl(configuredStreamUrl),
+          whep: whepUrlFromConfig(),
+          capture: [cfg.captureWidth, cfg.captureHeight],
+        });
+        setStreamStatus(null, "等待推流…");
+        pollStreamReady();
+        streamPollTimer = setInterval(pollStreamReady, 2000);
         if (cfg.captureWidth && cfg.captureHeight) {
           surface.style.aspectRatio = `${cfg.captureWidth} / ${cfg.captureHeight}`;
         }
       })
       .catch(() => {
-        streamFrame.src = resolveStreamUrl("http://127.0.0.1:8889/desktop");
+        configuredStreamUrl = "http://127.0.0.1:8889/desktop";
+        setStreamStatus(null, "等待推流…");
+        pollStreamReady();
+        streamPollTimer = setInterval(pollStreamReady, 2000);
       });
 
     /** 手机/局域网访问时，把 127.0.0.1 换成当前页面的 host */

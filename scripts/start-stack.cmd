@@ -2,6 +2,9 @@
 setlocal EnableDelayedExpansion
 cd /d "%~dp0.."
 
+set "FFMPEG_BIN=local_deps\ffmpeg-n8.1.2-win64-gpl-shared-8.1\bin"
+if exist "%FFMPEG_BIN%" set "PATH=%CD%\%FFMPEG_BIN%;%PATH%"
+
 if not defined BIND set "BIND=0.0.0.0:9000"
 if not defined STREAM_URL set "STREAM_URL=http://127.0.0.1:8889/desktop"
 if not defined MONITOR set "MONITOR=0"

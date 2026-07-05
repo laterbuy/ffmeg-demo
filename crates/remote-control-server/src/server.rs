@@ -6,11 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
+use axum::http::header::{CACHE_CONTROL, HeaderValue};
 use tower_http::cors::CorsLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::services::ServeDir;
 
 use crate::inject::PlatformInjector;
@@ -68,7 +71,13 @@ impl ControlServer {
         let app = Router::new()
             .route("/ws", get(ws_handler))
             .route("/config.json", get(config_handler))
+            .route("/stream-ready", get(stream_ready_handler))
+            .route("/mediamtx-diag", get(mediamtx_diag_handler))
             .nest_service("/", ServeDir::new(static_dir))
+            .layer(SetResponseHeaderLayer::overriding(
+                CACHE_CONTROL,
+                HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+            ))
             .layer(CorsLayer::permissive())
             .with_state(app_state);
 
@@ -95,6 +104,22 @@ async fn config_handler(State(state): State<AppState>) -> impl IntoResponse {
         "captureWidth": state.capture_width,
         "captureHeight": state.capture_height,
     }))
+}
+
+async fn stream_ready_handler() -> impl IntoResponse {
+    let ready = mediamtx_service::path_playable("desktop").unwrap_or(false);
+    axum::Json(serde_json::json!({ "ready": ready }))
+}
+
+async fn mediamtx_diag_handler() -> impl IntoResponse {
+    match mediamtx_service::stream_diag("desktop") {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {

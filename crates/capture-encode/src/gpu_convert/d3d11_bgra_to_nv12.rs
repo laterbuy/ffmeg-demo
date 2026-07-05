@@ -39,6 +39,17 @@ impl From<D3d11Error> for ConvertError {
     }
 }
 
+/// 等比缩放到不超过 `max_width`，宽高向下取偶数（NV12 对齐）。
+fn scale_dimensions(src_w: u32, src_h: u32, max_width: u32) -> (u32, u32) {
+    if src_w <= max_width {
+        return (src_w & !1, src_h & !1);
+    }
+    let scale = max_width as f64 / src_w as f64;
+    let w = max_width & !1;
+    let h = ((src_h as f64 * scale).round() as u32) & !1;
+    (w.max(2), h.max(2))
+}
+
 enum ConvertMode {
     Vpp {
         vpp: D3d11VideoProcessor,
@@ -50,7 +61,7 @@ enum ConvertMode {
     },
 }
 
-/// BGRA d3d11 → NV12 d3d11：VPP Blt 优先，失败则 GPU shader。
+/// BGRA d3d11 → NV12 d3d11：VPP Blt 优先，失败则 GPU shader（单块 NV12 纹理）。
 pub struct D3d11BgraToNv12 {
     vpp_device: Option<D3d11Device>,
     dst_frames_ref: AVBufferRefGuard,
@@ -81,18 +92,26 @@ impl D3d11BgraToNv12 {
     pub fn init(
         &mut self,
         capture_device: &D3d11Device,
-        width: u32,
-        height: u32,
+        capture_w: u32,
+        capture_h: u32,
+        max_encode_width: Option<u32>,
     ) -> Result<(), ConvertError> {
-        let capture_w = width;
-        let capture_h = height;
-        let (out_w, out_h) = align_nv12_size(width, height);
+        let (encode_w, encode_h) = if let Some(max_w) = max_encode_width {
+            scale_dimensions(capture_w, capture_h, max_w)
+        } else {
+            (capture_w, capture_h)
+        };
+        let (out_w, out_h) = align_nv12_size(encode_w, encode_h);
         if out_w == 0 || out_h == 0 {
             return Err(ConvertError::D3d11(D3d11Error::Hresult(format!(
                 "无法对齐 NV12 尺寸: {capture_w}x{capture_h}"
             ))));
         }
-        if out_w != capture_w || out_h != capture_h {
+        if encode_w != capture_w || encode_h != capture_h {
+            eprintln!(
+                "[convert] 推流缩放: {capture_w}x{capture_h} → {encode_w}x{encode_h} (NV12 {out_w}x{out_h})"
+            );
+        } else if out_w != capture_w || out_h != capture_h {
             eprintln!(
                 "[convert] NV12 偶数对齐: {capture_w}x{capture_h} → {out_w}x{out_h}（裁掉右侧/下侧奇数像素）"
             );
@@ -111,16 +130,33 @@ impl D3d11BgraToNv12 {
         self.dst_frames_ref = pool;
         self.vpp_device = Some(vpp_device);
 
-        match D3d11VideoProcessor::new(self.vpp_device.as_ref().unwrap(), out_w, out_h, self.framerate)
-        {
+        let needs_scale = capture_w != out_w || capture_h != out_h;
+        match D3d11VideoProcessor::new(
+            self.vpp_device.as_ref().unwrap(),
+            capture_w,
+            capture_h,
+            out_w,
+            out_h,
+            self.framerate,
+        ) {
             Ok(vpp) if vpp.blt_available => {
                 eprintln!("[convert] VideoProcessor BGRA→NV12");
                 self.mode = Some(ConvertMode::Vpp { vpp, bridge });
                 self.vpp_active = true;
             }
+            Ok(_vpp) if needs_scale => {
+                return Err(ConvertError::D3d11(D3d11Error::Hresult(
+                    "推流缩放需要 VideoProcessor，当前设备 probe 失败".into(),
+                )));
+            }
             Ok(_vpp) => {
                 eprintln!("[convert] VideoProcessor 不可用，使用 GPU shader");
                 self.init_shader_mode(bridge)?;
+            }
+            Err(e) if needs_scale => {
+                return Err(ConvertError::D3d11(D3d11Error::Hresult(format!(
+                    "推流缩放需要 VideoProcessor，初始化失败: {e}"
+                ))));
             }
             Err(e) => {
                 eprintln!("[convert] VideoProcessor 初始化失败 ({e})，使用 GPU shader");
@@ -134,6 +170,9 @@ impl D3d11BgraToNv12 {
         &mut self,
         src: &ffmpeg::frame::Video,
     ) -> Result<&mut ffmpeg::frame::Video, ConvertError> {
+        let pts = src.pts();
+        eprintln!("[dbg][cvt] process_frame enter pts={pts:?} vpp={}", self.vpp_active);
+
         if self.vpp_active {
             let mode = self.mode.take();
             if let Some(ConvertMode::Vpp { mut vpp, bridge }) = mode {
@@ -150,6 +189,7 @@ impl D3d11BgraToNv12 {
                     Ok(()) => {
                         self.mode = Some(ConvertMode::Vpp { vpp, bridge });
                         self.dst_frame.set_pts(src.pts());
+                        eprintln!("[dbg][cvt] process_frame exit vpp ok pts={pts:?}");
                         return Ok(&mut self.dst_frame);
                     }
                     Err(e) => {
@@ -184,6 +224,7 @@ impl D3d11BgraToNv12 {
         }
 
         self.dst_frame.set_pts(src.pts());
+        eprintln!("[dbg][cvt] process_frame exit shader ok pts={pts:?}");
         Ok(&mut self.dst_frame)
     }
 
@@ -228,6 +269,7 @@ impl D3d11BgraToNv12 {
         }
 
         let dst_d3d = D3d11Frame::try_from_video(dst_frame).map_err(ConvertError::D3d11)?;
+        eprintln!("[dbg][cvt] vpp blt start");
         vpp.convert_textures(
             device_ref,
             bridge.vpp_input(),
@@ -236,11 +278,14 @@ impl D3d11BgraToNv12 {
             dst_d3d.index as u32,
         )
         .map_err(|e| {
+            eprintln!("[dbg][cvt] vpp blt ERR {e}");
             unsafe {
                 sys::av_frame_unref(dst_frame.as_mut_ptr());
             }
             ConvertError::D3d11(e)
-        })
+        })?;
+        eprintln!("[dbg][cvt] vpp blt done");
+        Ok(())
     }
 
     fn run_shader(

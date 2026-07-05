@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use ffmpeg_next as ffmpeg;
 use ffmpeg::frame;
 
+use crate::encode::MuxerDestination;
+
 #[derive(Debug, Clone)]
 pub struct EncodeOptions {
-    pub output: PathBuf,
+    pub destination: MuxerDestination,
     pub width: u32,
     pub height: u32,
     pub framerate: u32,
@@ -20,7 +22,18 @@ pub struct EncodeOptions {
 impl EncodeOptions {
     pub fn new(output: impl Into<PathBuf>, width: u32, height: u32, framerate: u32) -> Self {
         Self {
-            output: output.into(),
+            destination: MuxerDestination::raw_h264(output.into()),
+            width,
+            height,
+            framerate,
+            #[cfg(windows)]
+            codec: None,
+        }
+    }
+
+    pub fn rtmp(url: impl Into<String>, width: u32, height: u32, framerate: u32) -> Self {
+        Self {
+            destination: MuxerDestination::rtmp(url.into()),
             width,
             height,
             framerate,
@@ -38,10 +51,25 @@ impl EncodeOptions {
         Self::new(output, frame.width(), frame.height(), framerate)
     }
 
+    pub fn from_frame_rtmp(
+        url: impl Into<String>,
+        frame: &frame::Video,
+        framerate: u32,
+    ) -> Self {
+        Self::rtmp(url, frame.width(), frame.height(), framerate)
+    }
+
     #[cfg(windows)]
     pub fn codec(mut self, name: impl Into<String>) -> Self {
         self.codec = Some(name.into());
         self
+    }
+
+    pub fn output_path(&self) -> Option<&Path> {
+        match &self.destination {
+            MuxerDestination::RawH264(p) => Some(p),
+            MuxerDestination::RtmpFlv(_) => None,
+        }
     }
 }
 
@@ -137,12 +165,12 @@ impl H264Encoder {
         self.frames_written
     }
 
-    pub fn output_path(&self) -> &Path {
+    pub fn output_path(&self) -> Option<&Path> {
         match &self.inner {
             #[cfg(windows)]
-            EncoderInner::Windows(e) => &e.opts.output,
+            EncoderInner::Windows(e) => e.opts.output_path(),
             #[cfg(target_os = "linux")]
-            EncoderInner::Linux(e) => &e.opts.output,
+            EncoderInner::Linux(e) => e.opts.output_path(),
         }
     }
 
@@ -223,7 +251,7 @@ mod windows_impl {
             let height = src.height();
 
             if self.encoder.is_none() {
-                self.converter.init(device, width, height)?;
+                self.converter.init(device, width, height, None)?;
             }
 
             let enc_size = self.converter.output_size();
@@ -249,7 +277,7 @@ mod windows_impl {
                 let (vendor, _) = device.adapter_info()?;
                 let override_codec = self.opts.codec.as_deref();
                 let (encoder, codec_name) = HwVideoEncoder::open_auto(
-                    &self.opts.output,
+                    &self.opts.destination,
                     hw_frames,
                     enc_w,
                     enc_h,
@@ -310,7 +338,7 @@ mod linux_impl {
 
             if self.encoder.is_none() {
                 let (encoder, codec_name) = LinuxVideoEncoder::open_auto(
-                    &self.opts.output,
+                    &self.opts.destination,
                     width,
                     height,
                     self.opts.framerate,

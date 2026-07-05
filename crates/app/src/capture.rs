@@ -174,6 +174,7 @@ fn parse_run_args(args: &[String]) -> Result<(SourceRef, PathBuf, u64, u32, Stri
 
 #[cfg(windows)]
 fn run_windows_pipeline(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use capture_encode::encode::MuxerDestination;
     use capture_encode::pipeline::{CapturePipeline, PipelineConfig};
 
     let (capture, output, max_frames, codec_name) = parse_windows_args(args)?;
@@ -181,7 +182,7 @@ fn run_windows_pipeline(args: &[String]) -> Result<(), Box<dyn std::error::Error
 
     let config = PipelineConfig {
         capture,
-        output: output.clone(),
+        destination: MuxerDestination::raw_h264(output.clone()),
         max_frames: Some(max_frames),
         codec_name,
     };

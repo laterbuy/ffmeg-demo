@@ -1,11 +1,13 @@
-use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ffmpeg_next as ffmpeg;
 use ffmpeg::{filter, frame};
 
 use crate::capture::CaptureConfig;
 use crate::d3d11::{D3d11Device, D3d11Frame};
-use crate::encode::HwVideoEncoder;
+use crate::encode::{release_frame, HwVideoEncoder, MuxerDestination};
 use crate::gpu_convert::{ConvertError, D3d11BgraToNv12};
 
 struct FilterGraph {
@@ -36,11 +38,70 @@ impl FilterGraph {
             .sink()
             .frame(frame)
     }
+
+    /// 推流时丢弃积压帧，只保留最新 GPU 帧，避免显存队列增长。
+    /// 返回 Ok(dropped) 表示成功拉取，dropped 为丢弃的旧帧数。
+    fn pull_latest_frame(&mut self, frame: &mut frame::Video) -> Result<u32, ffmpeg::Error> {
+        const MAX_DROP: u32 = 4;
+
+        let mut out = self
+            .graph
+            .get("gpu_out")
+            .ok_or(ffmpeg::Error::InvalidData)?;
+        let mut sink = out.sink();
+
+        let mut scratch = frame::Video::empty();
+        let mut got = false;
+        let mut dropped = 0u32;
+
+        loop {
+            match sink.frame(&mut scratch) {
+                Ok(()) => {
+                    if got {
+                        dropped += 1;
+                        if dropped > MAX_DROP {
+                            release_frame(frame);
+                            std::mem::swap(frame, &mut scratch);
+                            release_frame(&mut scratch);
+                            break;
+                        }
+                        release_frame(frame);
+                    }
+                    std::mem::swap(frame, &mut scratch);
+                    got = true;
+                }
+                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::util::error::EAGAIN => {
+                    break;
+                }
+                Err(ffmpeg::Error::Eof) => {
+                    release_frame(&mut scratch);
+                    return if got {
+                        Ok(dropped)
+                    } else {
+                        Err(ffmpeg::Error::Eof)
+                    };
+                }
+                Err(e) => {
+                    release_frame(&mut scratch);
+                    return Err(e);
+                }
+            }
+        }
+
+        release_frame(&mut scratch);
+        if got {
+            Ok(dropped)
+        } else {
+            Err(ffmpeg::Error::Other {
+                errno: ffmpeg::util::error::EAGAIN,
+            })
+        }
+    }
 }
 
 pub struct PipelineConfig {
     pub capture: CaptureConfig,
-    pub output: PathBuf,
+    pub destination: MuxerDestination,
     pub max_frames: Option<u64>,
     pub codec_name: Option<String>,
 }
@@ -70,18 +131,69 @@ impl CapturePipeline {
     }
 
     pub fn run(&mut self) -> Result<u64, PipelineError> {
+        self.run_inner(None)
+    }
+
+    pub fn run_until_stopped(&mut self, stop: &AtomicBool) -> Result<u64, PipelineError> {
+        self.run_inner(Some(stop))
+    }
+
+    fn run_inner(&mut self, stop: Option<&AtomicBool>) -> Result<u64, PipelineError> {
         let mut src_frame = frame::Video::empty();
         let mut count = 0u64;
         let max_frames = self.config.max_frames.unwrap_or(u64::MAX);
+        let streaming = self.config.destination.is_streaming();
+
+        if streaming {
+            eprintln!("[rtmp] 硬编推流: gfxcapture → d3d11/nv12 → AMF/NVENC/MF");
+        }
+
+        let t0 = Instant::now();
+        let mut pull_eagain = 0u64;
 
         while count < max_frames {
-            match self.graph.pull_frame(&mut src_frame) {
-                Ok(()) => {}
+            if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+                eprintln!("[dbg][pipe] stop 信号 +{}ms", t0.elapsed().as_millis());
+                break;
+            }
+
+            let pull = if streaming {
+                self.graph.pull_latest_frame(&mut src_frame).map(|d| (true, d))
+            } else {
+                self.graph.pull_frame(&mut src_frame).map(|()| (false, 0))
+            };
+
+            match pull {
+                Ok((is_latest, dropped)) => {
+                    let _ = is_latest;
+                    pull_eagain = 0;
+                    if streaming {
+                        eprintln!(
+                            "[dbg][pipe] pull ok iter={count} dropped={dropped} pts={:?} +{}ms",
+                            src_frame.pts(),
+                            t0.elapsed().as_millis()
+                        );
+                    }
+                }
                 Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::util::error::EAGAIN => {
+                    pull_eagain += 1;
+                    if streaming && (pull_eagain == 1 || pull_eagain % 500 == 0) {
+                        eprintln!(
+                            "[dbg][pipe] pull EAGAIN x{pull_eagain} iter={count} +{}ms",
+                            t0.elapsed().as_millis()
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(1));
                     continue;
                 }
-                Err(ffmpeg::Error::Eof) => break,
-                Err(e) => return Err(e.into()),
+                Err(ffmpeg::Error::Eof) => {
+                    eprintln!("[dbg][pipe] pull EOF iter={count} +{}ms", t0.elapsed().as_millis());
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("[dbg][pipe] pull ERR {e} iter={count} +{}ms", t0.elapsed().as_millis());
+                    return Err(e.into());
+                }
             }
 
             if self.device.is_none() {
@@ -101,13 +213,16 @@ impl CapturePipeline {
             let height = src_frame.height();
 
             if self.encoder.is_none() {
-                self.converter.init(device, width, height)?;
+                let max_enc = if streaming { Some(1920) } else { None };
+                self.converter.init(device, width, height, max_enc)?;
             }
 
             let enc_size = self.converter.output_size();
 
             let d3d11 = D3d11Frame::try_from_video(&src_frame)?;
-            log_frame(count, &d3d11);
+            if !streaming {
+                log_frame(count, &d3d11);
+            }
 
             let hw_frames_for_encoder = if self.encoder.is_none() {
                 self.converter.hw_frames_ref()
@@ -115,7 +230,30 @@ impl CapturePipeline {
                 None
             };
 
-            let nv12 = self.converter.process_frame(&src_frame)?;
+            if streaming {
+                eprintln!(
+                    "[dbg][pipe] convert start iter={count} +{}ms",
+                    t0.elapsed().as_millis()
+                );
+            }
+            let nv12 = match self.converter.process_frame(&src_frame) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!(
+                        "[dbg][pipe] convert ERR {e} iter={count} +{}ms",
+                        t0.elapsed().as_millis()
+                    );
+                    release_frame(&mut src_frame);
+                    return Err(e.into());
+                }
+            };
+            if streaming {
+                eprintln!(
+                    "[dbg][pipe] convert done iter={count} nv12_pts={:?} +{}ms",
+                    nv12.pts(),
+                    t0.elapsed().as_millis()
+                );
+            }
 
             if self.encoder.is_none() {
                 let (enc_w, enc_h) = enc_size;
@@ -123,7 +261,7 @@ impl CapturePipeline {
                 let (vendor, _) = device.adapter_info()?;
                 let override_codec = self.config.codec_name.as_deref();
                 let (encoder, codec_name) = HwVideoEncoder::open_auto(
-                    &self.config.output,
+                    &self.config.destination,
                     hw_frames,
                     enc_w,
                     enc_h,
@@ -135,7 +273,30 @@ impl CapturePipeline {
                 self.encoder = Some(encoder);
             }
 
-            self.encoder.as_mut().unwrap().encode_frame(nv12)?;
+            if streaming {
+                eprintln!(
+                    "[dbg][pipe] encode start iter={count} +{}ms",
+                    t0.elapsed().as_millis()
+                );
+            }
+            if let Err(e) = self.encoder.as_mut().unwrap().encode_frame(nv12) {
+                eprintln!(
+                    "[dbg][pipe] encode ERR {e} iter={count} +{}ms",
+                    t0.elapsed().as_millis()
+                );
+                release_frame(&mut src_frame);
+                return Err(e.into());
+            }
+            if streaming {
+                eprintln!(
+                    "[dbg][pipe] encode done iter={count} +{}ms",
+                    t0.elapsed().as_millis()
+                );
+            }
+            release_frame(&mut src_frame);
+            if streaming && (count == 0 || count % 90 == 0) {
+                eprintln!("[rtmp] 已编码 {} 帧", count + 1);
+            }
             count += 1;
         }
 

@@ -4,7 +4,7 @@
 
 | 平台 | 采集 | 编码 |
 |------|------|------|
-| Windows | gfxcapture (WGC, d3d11) | AMF / NVENC / MF 零拷贝硬编 |
+| Windows | gfxcapture (WGC, d3d11) | AMF / NVENC / MF 零拷贝硬编 → 文件或 RTMP |
 | Linux X11 | x11grab | VAAPI → libx264 |
 
 ## 公共 API
@@ -16,6 +16,20 @@ init()?;
 let sources = list_all(&ListSourcesOptions::new())?;
 let mut cap = Capturer::open(SourceRef::monitor(0), CaptureOptions::new())?;
 let mut enc = H264Encoder::open(EncodeOptions::from_frame("out.h264", &frame, 30))?;
+```
+
+### RTMP 低延迟推流（库 API，替代 ffmpeg CLI）
+
+```rust
+use capture_encode::api::{init, RtmpPublisher, RtmpStreamOptions};
+use capture_encode::capture::{CaptureConfig, CaptureTarget};
+
+init()?;
+let mut pub_ = RtmpPublisher::open(RtmpStreamOptions::new(
+    "rtmp://127.0.0.1:1935/desktop",
+    CaptureConfig { target: CaptureTarget::Monitor(0), max_framerate: 30 },
+))?;
+// 阻塞推流；联调栈用 RtmpPublisher::spawn_thread + stop_publisher
 ```
 
 ## Examples

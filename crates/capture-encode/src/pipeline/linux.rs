@@ -1,17 +1,18 @@
 //! 可选的一体化管线（内部组合 api 三类接口，无额外逻辑）。
 
 use std::fmt;
-use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ffmpeg_next as ffmpeg;
 use ffmpeg::frame;
 
 use crate::api::{CaptureOptions, Capturer, EncodeOptions, H264Encoder, SourceRef};
 use crate::capture::{CaptureConfig, CaptureTarget};
+use crate::encode::MuxerDestination;
 
 pub struct PipelineConfig {
     pub capture: CaptureConfig,
-    pub output: PathBuf,
+    pub destination: MuxerDestination,
     pub max_frames: Option<u64>,
 }
 
@@ -51,11 +52,23 @@ impl CapturePipeline {
     }
 
     pub fn run(&mut self) -> Result<u64, PipelineError> {
+        self.run_inner(None)
+    }
+
+    pub fn run_until_stopped(&mut self, stop: &AtomicBool) -> Result<u64, PipelineError> {
+        self.run_inner(Some(stop))
+    }
+
+    fn run_inner(&mut self, stop: Option<&AtomicBool>) -> Result<u64, PipelineError> {
         let mut frame = frame::Video::empty();
         let mut count = 0u64;
         let max_frames = self.config.max_frames.unwrap_or(u64::MAX);
 
         while count < max_frames {
+            if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+                break;
+            }
+
             match self.capturer.read_frame(&mut frame) {
                 Ok(()) => {}
                 Err(crate::api::CaptureError::Ffmpeg(ffmpeg::Error::Eof)) => break,
@@ -66,12 +79,18 @@ impl CapturePipeline {
             }
 
             if self.encoder.is_none() {
-                let enc = H264Encoder::open(EncodeOptions::from_frame(
-                    &self.config.output,
-                    &frame,
-                    self.config.capture.max_framerate,
-                ))
-                .map_err(|e| PipelineError::Message(e.to_string()))?;
+                let enc_opts = match &self.config.destination {
+                    MuxerDestination::RawH264(path) => {
+                        EncodeOptions::from_frame(path, &frame, self.config.capture.max_framerate)
+                    }
+                    MuxerDestination::RtmpFlv(url) => EncodeOptions::from_frame_rtmp(
+                        url,
+                        &frame,
+                        self.config.capture.max_framerate,
+                    ),
+                };
+                let enc = H264Encoder::open(enc_opts)
+                    .map_err(|e| PipelineError::Message(e.to_string()))?;
                 self.encoder = Some(enc);
             }
 

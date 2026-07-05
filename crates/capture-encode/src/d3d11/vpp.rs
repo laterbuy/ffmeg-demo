@@ -76,13 +76,24 @@ pub struct D3d11VideoProcessor {
     enumerator: ID3D11VideoProcessorEnumerator,
     width: u32,
     height: u32,
+    src_width: u32,
+    src_height: u32,
+    dst_width: u32,
+    dst_height: u32,
     color_space_in: DXGI_COLOR_SPACE_TYPE,
     color_space_out: DXGI_COLOR_SPACE_TYPE,
     pub blt_available: bool,
 }
 
 impl D3d11VideoProcessor {
-    pub fn new(device: &D3d11Device, width: u32, height: u32, framerate: u32) -> Result<Self, D3d11Error> {
+    pub fn new(
+        device: &D3d11Device,
+        src_width: u32,
+        src_height: u32,
+        dst_width: u32,
+        dst_height: u32,
+        framerate: u32,
+    ) -> Result<Self, D3d11Error> {
         unsafe {
             let d3d_device = ID3D11Device::from_raw(device.device.as_ptr() as *mut _);
             let d3d_context = ID3D11DeviceContext::from_raw(device.context.as_ptr() as *mut _);
@@ -97,8 +108,14 @@ impl D3d11VideoProcessor {
                 .cast()
                 .map_err(|e| D3d11Error::Hresult(format!("QueryInterface ID3D11VideoContext1: {e}")))?;
 
-            let content_desc = make_content_desc(width, height, framerate);
+            let content_desc = make_content_desc(src_width, src_height, dst_width, dst_height, framerate);
             let (enumerator, processor) = create_processor(&video_device, &content_desc)?;
+
+            if src_width != dst_width || src_height != dst_height {
+                eprintln!(
+                    "[vpp] 缩放 BGRA {src_width}x{src_height} → NV12 {dst_width}x{dst_height}"
+                );
+            }
 
             if let Ok(enumerator1) = enumerator.cast::<ID3D11VideoProcessorEnumerator1>() {
                 if let Ok(supported) = enumerator1.CheckVideoProcessorFormatConversion(
@@ -122,12 +139,14 @@ impl D3d11VideoProcessor {
                 &video_context1,
                 &d3d_device,
                 &content_desc,
-                width,
-                height,
+                src_width,
+                src_height,
+                dst_width,
+                dst_height,
             );
             if !blt_available {
                 eprintln!("[vpp] 同设备 probe Blt 失败，VideoProcessor 可能不可用");
-                let small = make_content_desc(640, 480, framerate);
+                let small = make_content_desc(640, 480, 640, 480, framerate);
                 if probe_blt(
                     &video_device,
                     &video_context,
@@ -136,8 +155,12 @@ impl D3d11VideoProcessor {
                     &small,
                     640,
                     480,
+                    640,
+                    480,
                 ) {
-                    eprintln!("[vpp] 640x480 probe 成功 — 当前分辨率 {width}x{height} 可能超出 VPP 限制");
+                    eprintln!(
+                        "[vpp] 640x480 probe 成功 — 当前 {src_width}x{src_height}→{dst_width}x{dst_height} 可能超出 VPP 限制"
+                    );
                 }
             }
 
@@ -150,8 +173,12 @@ impl D3d11VideoProcessor {
                 video_context1: ManuallyDrop::new(video_context1),
                 processor,
                 enumerator,
-                width,
-                height,
+                width: dst_width,
+                height: dst_height,
+                src_width,
+                src_height,
+                dst_width,
+                dst_height,
                 color_space_in: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
                 color_space_out: DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
                 blt_available,
@@ -177,17 +204,23 @@ impl D3d11VideoProcessor {
             let dst_tex = ID3D11Texture2D::from_raw_borrowed(&dst_ptr)
                 .ok_or(D3d11Error::NullTexture)?;
 
-            validate_texture_size(src_tex, self.width, self.height, "bgra")?;
-            validate_texture_size(dst_tex, self.width, self.height, "nv12")?;
+            validate_texture_size(src_tex, self.src_width, self.src_height, "bgra")?;
+            validate_texture_size(dst_tex, self.dst_width, self.dst_height, "nv12")?;
 
             let mut src_desc = D3D11_TEXTURE2D_DESC::default();
             src_tex.GetDesc(&mut src_desc);
 
-            let rect = RECT {
+            let src_rect = RECT {
                 left: 0,
                 top: 0,
-                right: self.width as i32,
-                bottom: self.height as i32,
+                right: self.src_width as i32,
+                bottom: self.src_height as i32,
+            };
+            let dst_rect = RECT {
+                left: 0,
+                top: 0,
+                right: self.dst_width as i32,
+                bottom: self.dst_height as i32,
             };
 
             // 每帧设置颜色空间（hwcodec Process 401-451）
@@ -200,9 +233,9 @@ impl D3d11VideoProcessor {
                 .VideoProcessorSetOutputColorSpace1(&self.processor, self.color_space_out);
 
             self.video_context
-                .VideoProcessorSetStreamSourceRect(&self.processor, 0, true, Some(&rect));
+                .VideoProcessorSetStreamSourceRect(&self.processor, 0, true, Some(&src_rect));
             self.video_context1
-                .VideoProcessorSetStreamDestRect(&self.processor, 0, true, Some(&rect));
+                .VideoProcessorSetStreamDestRect(&self.processor, 0, true, Some(&dst_rect));
 
             let input_desc = if src_desc.ArraySize > 1 {
                 D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
@@ -295,17 +328,23 @@ impl D3d11VideoProcessor {
     }
 }
 
-fn make_content_desc(width: u32, height: u32, framerate: u32) -> D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+fn make_content_desc(
+    input_width: u32,
+    input_height: u32,
+    output_width: u32,
+    output_height: u32,
+    framerate: u32,
+) -> D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
         InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
         InputFrameRate: windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL {
             Numerator: framerate,
             Denominator: 1,
         },
-        InputWidth: width,
-        InputHeight: height,
-        OutputWidth: width,
-        OutputHeight: height,
+        InputWidth: input_width,
+        InputHeight: input_height,
+        OutputWidth: output_width,
+        OutputHeight: output_height,
         OutputFrameRate: windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL {
             Numerator: framerate,
             Denominator: 1,
@@ -376,8 +415,10 @@ fn probe_blt(
     video_context1: &ID3D11VideoContext1,
     d3d_device: &ID3D11Device,
     content_desc: &D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
-    width: u32,
-    height: u32,
+    src_width: u32,
+    src_height: u32,
+    dst_width: u32,
+    dst_height: u32,
 ) -> bool {
     unsafe {
         let Ok((enumerator, processor)) = create_processor(video_device, content_desc) else {
@@ -385,18 +426,24 @@ fn probe_blt(
         };
         init_processor_once(video_context, &processor);
 
-        let Ok(bgra) = create_probe_bgra(d3d_device, width, height) else {
+        let Ok(bgra) = create_probe_bgra(d3d_device, src_width, src_height) else {
             return false;
         };
-        let Ok(nv12) = create_probe_nv12(d3d_device, width, height) else {
+        let Ok(nv12) = create_probe_nv12(d3d_device, dst_width, dst_height) else {
             return false;
         };
 
-        let rect = RECT {
+        let src_rect = RECT {
             left: 0,
             top: 0,
-            right: width as i32,
-            bottom: height as i32,
+            right: src_width as i32,
+            bottom: src_height as i32,
+        };
+        let dst_rect = RECT {
+            left: 0,
+            top: 0,
+            right: dst_width as i32,
+            bottom: dst_height as i32,
         };
         video_context1.VideoProcessorSetStreamColorSpace1(
             &processor,
@@ -407,8 +454,8 @@ fn probe_blt(
             &processor,
             DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
         );
-        video_context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&rect));
-        video_context1.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&rect));
+        video_context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&src_rect));
+        video_context1.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dst_rect));
 
         let input_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
@@ -456,7 +503,7 @@ fn probe_blt(
             .VideoProcessorBlt(&processor, &output_view, 0, std::slice::from_ref(&stream))
             .is_ok();
         eprintln!(
-            "[vpp] 同设备 probe Blt {width}x{height}: {}",
+            "[vpp] 同设备 probe Blt {src_width}x{src_height}→{dst_width}x{dst_height}: {}",
             if ok { "成功" } else { "失败" }
         );
         ok

@@ -6,6 +6,8 @@ publish.workspace = true
 description = "MediaMTX 流媒体网关：安装路径、下载与进程管理"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [[bin]]
 name = "mediamtx-service"

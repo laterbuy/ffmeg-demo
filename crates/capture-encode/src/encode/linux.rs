@@ -1,9 +1,8 @@
-use std::path::Path;
-
 use ffmpeg_next as ffmpeg;
 use ffmpeg::{codec, encoder, format, frame, packet::Mut, Dictionary, Packet, Rational};
 use ffmpeg_sys_next as sys;
 
+use super::{configure_video_stream, patch_codecpar_for_flv, write_packet, MuxerDestination};
 use super::vaapi::{align_nv12_size, try_create_vaapi_pool, vaapi_device_paths, AVBufferRefGuard};
 
 /// Linux 软件/VA-API/NVENC H.264 编码 → 裸流（与 X11 采集解耦）。
@@ -22,6 +21,7 @@ struct SoftwareEncoder {
     octx: format::context::Output,
     time_base: Rational,
     frame_index: i64,
+    streaming: bool,
 }
 
 struct VaapiEncoder {
@@ -30,6 +30,7 @@ struct VaapiEncoder {
     octx: format::context::Output,
     time_base: Rational,
     frame_index: i64,
+    streaming: bool,
     _hw_device_ref: AVBufferRefGuard,
     _hw_frames_ref: AVBufferRefGuard,
     hw_frame: frame::Video,
@@ -57,21 +58,21 @@ impl LinuxVideoEncoder {
     }
 
     pub fn open(
-        path: impl AsRef<Path>,
+        dest: &MuxerDestination,
         width: u32,
         height: u32,
         framerate: u32,
         codec_name: &str,
     ) -> Result<Self, ffmpeg::Error> {
         if codec_name.ends_with("_vaapi") {
-            return Self::open_vaapi(path.as_ref(), width, height, framerate, codec_name);
+            return Self::open_vaapi(dest, width, height, framerate, codec_name);
         }
-        Self::open_software(path.as_ref(), width, height, framerate, codec_name)
+        Self::open_software(dest, width, height, framerate, codec_name)
             .map(|backend| Self { backend: EncoderBackend::Software(backend) })
     }
 
     pub fn open_auto(
-        path: impl AsRef<Path>,
+        dest: &MuxerDestination,
         width: u32,
         height: u32,
         framerate: u32,
@@ -84,7 +85,7 @@ impl LinuxVideoEncoder {
                 eprintln!("[encode] {codec_name} 未编入 FFmpeg，跳过");
                 continue;
             }
-            match Self::open(path.as_ref(), width, height, framerate, codec_name) {
+            match Self::open(dest, width, height, framerate, codec_name) {
                 Ok(enc) => return Ok((enc, codec_name.clone())),
                 Err(e) => {
                     eprintln!("[encode] {codec_name} 打开失败: {e}，尝试下一个");
@@ -110,13 +111,13 @@ impl LinuxVideoEncoder {
     }
 
     fn open_software(
-        path: &Path,
+        dest: &MuxerDestination,
         width: u32,
         height: u32,
         framerate: u32,
         codec_name: &str,
     ) -> Result<SoftwareEncoder, ffmpeg::Error> {
-        let mut octx = format::output_as(path, "h264")?;
+        let mut octx = dest.open_output()?;
         let codec = encoder::find_by_name(codec_name).ok_or(ffmpeg::Error::InvalidData)?;
 
         let enc_ctx = codec::context::Context::new_with_codec(codec);
@@ -128,15 +129,23 @@ impl LinuxVideoEncoder {
         encoder.set_frame_rate(Some(Rational::new(framerate as i32, 1)));
         encoder.set_aspect_ratio(Rational::new(1, 1));
 
-        let opts = encoder_options(codec_name);
+        let opts = encoder_options(codec_name, dest.is_streaming());
         let encoder = encoder.open_with(opts)?;
 
+        let streaming = dest.is_streaming();
         let stream_index = {
             let mut stream = octx.add_stream(codec)?;
-            stream.set_parameters(&encoder);
+            if streaming {
+                configure_video_stream(&mut stream, &encoder, framerate);
+            } else {
+                stream.set_parameters(&encoder);
+            }
             stream.index()
         };
-        octx.write_header()?;
+        if streaming {
+            patch_codecpar_for_flv(&octx, stream_index);
+        }
+        dest.write_header(&mut octx)?;
 
         Ok(SoftwareEncoder {
             encoder,
@@ -144,11 +153,12 @@ impl LinuxVideoEncoder {
             octx,
             time_base: Rational::new(1, framerate as i32),
             frame_index: 0,
+            streaming,
         })
     }
 
     fn open_vaapi(
-        path: &Path,
+        dest: &MuxerDestination,
         width: u32,
         height: u32,
         framerate: u32,
@@ -167,7 +177,7 @@ impl LinuxVideoEncoder {
                 }
             };
 
-            let mut octx = match format::output_as(path, "h264") {
+            let mut octx = match dest.open_output() {
                 Ok(c) => c,
                 Err(e) => return Err(e),
             };
@@ -191,7 +201,7 @@ impl LinuxVideoEncoder {
                 }
             }
 
-            let opts = encoder_options(codec_name);
+            let opts = encoder_options(codec_name, dest.is_streaming());
             let mut encoder = match encoder.open_with(opts) {
                 Ok(e) => e,
                 Err(e) => {
@@ -212,12 +222,20 @@ impl LinuxVideoEncoder {
                 continue;
             }
 
+            let streaming = dest.is_streaming();
             let stream_index = {
                 let mut stream = octx.add_stream(codec)?;
-                stream.set_parameters(&encoder);
+                if streaming {
+                    configure_video_stream(&mut stream, &encoder, framerate);
+                } else {
+                    stream.set_parameters(&encoder);
+                }
                 stream.index()
             };
-            octx.write_header()?;
+            if streaming {
+                patch_codecpar_for_flv(&octx, stream_index);
+            }
+            dest.write_header(&mut octx)?;
 
             eprintln!("[vaapi] 使用设备 {device_label} 硬件编码");
             return Ok(Self {
@@ -227,6 +245,7 @@ impl LinuxVideoEncoder {
                     octx,
                     time_base: Rational::new(1, framerate as i32),
                     frame_index: 0,
+                    streaming,
                     _hw_device_ref: pool.device_ref,
                     _hw_frames_ref: pool.frames_ref,
                     hw_frame: frame::Video::empty(),
@@ -249,9 +268,13 @@ impl SoftwareEncoder {
 
         let mut packet = Packet::empty();
         while self.encoder.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(self.stream_index);
-            packet.rescale_ts(self.time_base, self.time_base);
-            packet.write_interleaved(&mut self.octx)?;
+            write_packet(
+                &mut self.octx,
+                &mut packet,
+                self.stream_index,
+                self.time_base,
+                self.streaming,
+            )?;
         }
         Ok(())
     }
@@ -261,9 +284,13 @@ impl SoftwareEncoder {
 
         let mut packet = Packet::empty();
         while self.encoder.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(self.stream_index);
-            packet.rescale_ts(self.time_base, self.time_base);
-            packet.write_interleaved(&mut self.octx)?;
+            write_packet(
+                &mut self.octx,
+                &mut packet,
+                self.stream_index,
+                self.time_base,
+                self.streaming,
+            )?;
         }
 
         self.octx.write_trailer()?;
@@ -296,9 +323,13 @@ impl VaapiEncoder {
 
         let mut packet = Packet::empty();
         while self.encoder.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(self.stream_index);
-            packet.rescale_ts(self.time_base, self.time_base);
-            packet.write_interleaved(&mut self.octx)?;
+            write_packet(
+                &mut self.octx,
+                &mut packet,
+                self.stream_index,
+                self.time_base,
+                self.streaming,
+            )?;
         }
 
         unsafe {
@@ -312,9 +343,13 @@ impl VaapiEncoder {
 
         let mut packet = Packet::empty();
         while self.encoder.receive_packet(&mut packet).is_ok() {
-            packet.set_stream(self.stream_index);
-            packet.rescale_ts(self.time_base, self.time_base);
-            packet.write_interleaved(&mut self.octx)?;
+            write_packet(
+                &mut self.octx,
+                &mut packet,
+                self.stream_index,
+                self.time_base,
+                self.streaming,
+            )?;
         }
 
         self.octx.write_trailer()?;
@@ -372,13 +407,17 @@ fn probe_vaapi_encode(
     Ok(())
 }
 
-fn encoder_options(codec_name: &str) -> Dictionary<'static> {
+fn encoder_options(codec_name: &str, streaming: bool) -> Dictionary<'static> {
     let mut opts = Dictionary::new();
     if codec_name == "libx264" {
         opts.set("preset", "ultrafast");
         opts.set("tune", "zerolatency");
     } else if codec_name.ends_with("_vaapi") {
         opts.set("profile", "main");
+    }
+    if streaming {
+        opts.set("g", "60");
+        opts.set("bf", "0");
     }
     opts
 }

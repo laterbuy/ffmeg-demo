@@ -1,10 +1,14 @@
-//! 联调栈：MediaMTX + 远程反控（+ 可选 FFmpeg 推流）。
+//! 联调栈：MediaMTX + 远程反控（+ 可选 RTMP 推流）。
 
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mediamtx_service::{self, workspace_root};
+use capture_encode::api::{init as ffmpeg_init, stop_publisher, RtmpStreamOptions};
+use capture_encode::capture::{CaptureConfig, CaptureTarget};
+use mediamtx_service::spawn as spawn_mediamtx;
+use mediamtx_service::wait_for_path;
 use remote_control_server::{init_tracing, run_server, RunOptions};
 use tokio::signal;
 
@@ -41,17 +45,33 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error + Send + Syn
 }
 
 async fn run_stack(opts: ServeOptions) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut mediamtx = mediamtx_service::spawn()?;
-    let mut stream_child = if opts.with_stream {
-        Some(spawn_stream(&opts)?)
+    let mut mediamtx = spawn_mediamtx()?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut stream = if opts.with_stream {
+        Some(spawn_rtmp_stream(&opts)?)
     } else {
         None
     };
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    if opts.with_stream {
+        eprintln!("[stack] 等待推流就绪（desktop）…");
+        let wait = tokio::task::spawn_blocking(|| {
+            wait_for_path("desktop", Duration::from_secs(30))
+        })
+        .await;
+        match wait {
+            Ok(Ok(())) => eprintln!("[stack] 推流已就绪（首帧码流已确认）"),
+            Ok(Err(e)) => eprintln!("[stack] 警告: {e}，控制页可能暂时无画面"),
+            Err(e) => eprintln!("[stack] 警告: 等待推流任务失败: {e}"),
+        }
+    } else {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
 
     eprintln!("[stack] 反控服务启动中 …");
     let remote = opts.remote.clone();
+    eprintln!("[stack] 可以打开控制页: http://{}/", remote.bind);
 
     tokio::select! {
         res = run_server(remote) => {
@@ -64,152 +84,61 @@ async fn run_stack(opts: ServeOptions) -> Result<(), Box<dyn std::error::Error +
         }
     }
 
-    stop_child(&mut stream_child, "ffmpeg 推流");
+    stop_rtmp_stream(&mut stream);
     kill_and_wait(&mut mediamtx, "MediaMTX");
     Ok(())
 }
 
-fn kill_and_wait(child: &mut Child, label: &str) {
+struct RtmpStreamHandle {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn spawn_rtmp_stream(opts: &ServeOptions) -> Result<RtmpStreamHandle, Box<dyn std::error::Error + Send + Sync>> {
+    let publish_url = "rtsp://127.0.0.1:8554/desktop".to_string();
+
+    eprintln!("[stack] 启动硬编 RTSP 推流（d3d11/nv12）→ {publish_url}");
+
+    #[cfg(windows)]
+    let stream_opts = RtmpStreamOptions::new(
+        publish_url,
+        CaptureConfig {
+            target: CaptureTarget::Monitor(opts.monitor_idx),
+            max_framerate: 30,
+        },
+    );
+
+    #[cfg(target_os = "linux")]
+    let stream_opts = RtmpStreamOptions::new(
+        publish_url,
+        CaptureConfig {
+            target: CaptureTarget::Monitor(0),
+            max_framerate: 30,
+            display: opts.display.clone(),
+        },
+    );
+
+    ffmpeg_init()?;
+    let (thread, stop) = capture_encode::api::RtmpPublisher::spawn_thread(stream_opts)?;
+    Ok(RtmpStreamHandle {
+        stop,
+        thread: Some(thread),
+    })
+}
+
+fn stop_rtmp_stream(stream: &mut Option<RtmpStreamHandle>) {
+    if let Some(handle) = stream.take() {
+        if let Some(thread) = handle.thread {
+            stop_publisher(&handle.stop, thread);
+            eprintln!("[stack] 已停止 RTMP 推流");
+        }
+    }
+}
+
+fn kill_and_wait(child: &mut std::process::Child, label: &str) {
     let _ = child.kill();
     let _ = child.wait();
     eprintln!("[stack] 已停止 {label}");
-}
-
-fn stop_child(child: &mut Option<Child>, label: &str) {
-    if let Some(c) = child {
-        kill_and_wait(c, label);
-    }
-}
-
-fn spawn_stream(opts: &ServeOptions) -> Result<Child, Box<dyn std::error::Error + Send + Sync>> {
-    let ffmpeg = resolve_ffmpeg()?;
-
-    eprintln!("[stack] 启动桌面推流 → rtmp://127.0.0.1:1935/desktop");
-    eprintln!("[stack] ffmpeg: {}", ffmpeg.display());
-
-    let mut cmd = Command::new(&ffmpeg);
-    if let Some(bin_dir) = ffmpeg.parent() {
-        prepend_path(&mut cmd, bin_dir);
-    }
-
-    #[cfg(windows)]
-    {
-        let filter = format!(
-            "gfxcapture=monitor_idx={}:max_framerate=30,hwdownload,format=bgra",
-            opts.monitor_idx
-        );
-        cmd.args([
-            "-filter_complex",
-            &filter,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "zerolatency",
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-            "60",
-            "-f",
-            "flv",
-            "rtmp://127.0.0.1:1935/desktop",
-        ]);
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        cmd.args([
-            "-f",
-            "x11grab",
-            "-draw_mouse",
-            "1",
-            "-framerate",
-            "30",
-            "-i",
-            &opts.display,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "zerolatency",
-            "-pix_fmt",
-            "yuv420p",
-            "-g",
-            "60",
-            "-f",
-            "flv",
-            "rtmp://127.0.0.1:1935/desktop",
-        ]);
-        cmd.env("DISPLAY", &opts.display);
-    }
-
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| e.into())
-}
-
-fn prepend_path(cmd: &mut Command, dir: &std::path::Path) {
-    let sep = if cfg!(windows) { ";" } else { ":" };
-    let path = std::env::var("PATH").unwrap_or_default();
-    cmd.env("PATH", format!("{}{}{}", dir.display(), sep, path));
-}
-
-fn resolve_ffmpeg() -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
-    let bundled = bundled_ffmpeg();
-    if bundled.is_file() {
-        return Ok(bundled);
-    }
-    resolve_ffmpeg_in_path().ok_or_else(|| "PATH 与 local_deps 均未找到 ffmpeg".into())
-}
-
-fn resolve_ffmpeg_in_path() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    #[cfg(windows)]
-    {
-        let output = Command::new("where")
-            .arg(name)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let line = stdout.lines().next()?.trim();
-        let path = PathBuf::from(line);
-        path.is_file().then_some(path)
-    }
-    #[cfg(not(windows))]
-    {
-        let output = Command::new("which")
-            .arg(name)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let path = PathBuf::from(line);
-        path.is_file().then_some(path)
-    }
-}
-
-fn bundled_ffmpeg() -> PathBuf {
-    #[cfg(windows)]
-    {
-        workspace_root().join("local_deps/ffmpeg-n8.1.2-win64-gpl-shared-8.1/bin/ffmpeg.exe")
-    }
-    #[cfg(not(windows))]
-    {
-        workspace_root().join("local_deps/ffmpeg-n8.1.2-linux-gpl-shared/bin/ffmpeg")
-    }
 }
 
 fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
@@ -297,7 +226,7 @@ pub fn print_serve_help() {
 
   一键启动 MediaMTX + 远程反控（无参数时默认执行此命令）。
 
-  --with-stream          同时启动 FFmpeg 桌面推流到 rtmp://127.0.0.1:1935/desktop
+  --with-stream          同时启动硬编 RTMP 推流（AMF/NVENC/MF）
   -b, --bind ADDR        反控监听（默认 0.0.0.0:9000）
   -s, --stream-url URL   控制页 iframe 地址
 "#

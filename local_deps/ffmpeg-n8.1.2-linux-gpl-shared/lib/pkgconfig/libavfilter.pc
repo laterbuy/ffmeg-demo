@@ -1,0 +1,14 @@
+prefix=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared
+exec_prefix=${prefix}
+libdir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/lib
+includedir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/include
+
+Name: libavfilter
+Description: FFmpeg audio/video filtering library
+Version: 11.14.102
+Requires: 
+Requires.private: libswscale >= 9.5.102, libavutil >= 60.26.102
+Conflicts:
+Libs: -L${libdir}  -lavfilter 
+Libs.private: -pthread -lm -latomic
+Cflags: -I${includedir}

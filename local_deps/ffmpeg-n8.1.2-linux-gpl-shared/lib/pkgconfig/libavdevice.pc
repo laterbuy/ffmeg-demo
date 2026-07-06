@@ -1,0 +1,14 @@
+prefix=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared
+exec_prefix=${prefix}
+libdir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/lib
+includedir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/include
+
+Name: libavdevice
+Description: FFmpeg device handling library
+Version: 62.3.102
+Requires: 
+Requires.private: libavformat >= 62.12.102, libavcodec >= 62.28.102, libavutil >= 60.26.102
+Conflicts:
+Libs: -L${libdir}  -lavdevice 
+Libs.private: -lm -latomic -L/home/hou/code/ffmpeg-demo-1/build/ffmpeg-linux/deps/usr/lib/x86_64-linux-gnu -lasound -lpulse -pthread -L/home/hou/code/ffmpeg-demo-1/build/ffmpeg-linux/deps/usr/lib/x86_64-linux-gnu -lxcb
+Cflags: -I${includedir}

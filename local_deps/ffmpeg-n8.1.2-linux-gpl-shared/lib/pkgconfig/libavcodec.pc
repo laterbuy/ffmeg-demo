@@ -1,0 +1,14 @@
+prefix=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared
+exec_prefix=${prefix}
+libdir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/lib
+includedir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/include
+
+Name: libavcodec
+Description: FFmpeg codec library
+Version: 62.28.102
+Requires: 
+Requires.private: libavutil >= 60.26.102
+Conflicts:
+Libs: -L${libdir}  -lavcodec 
+Libs.private: -pthread -lm -latomic -lx264 -L/home/hou/code/ffmpeg-demo-1/build/ffmpeg-linux/deps/usr/lib/x86_64-linux-gnu -lx265 -L/home/hou/code/ffmpeg-demo-1/build/ffmpeg-linux/deps/usr/lib/x86_64-linux-gnu -lva
+Cflags: -I${includedir}

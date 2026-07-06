@@ -1,0 +1,14 @@
+prefix=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared
+exec_prefix=${prefix}
+libdir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/lib
+includedir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/include
+
+Name: libswscale
+Description: FFmpeg image rescaling library
+Version: 9.5.102
+Requires: 
+Requires.private: libavutil >= 60.26.102
+Conflicts:
+Libs: -L${libdir}  -lswscale 
+Libs.private: -lm -latomic
+Cflags: -I${includedir}

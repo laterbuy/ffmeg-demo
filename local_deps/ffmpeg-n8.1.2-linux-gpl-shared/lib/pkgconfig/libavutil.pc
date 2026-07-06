@@ -1,0 +1,14 @@
+prefix=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared
+exec_prefix=${prefix}
+libdir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/lib
+includedir=/home/hou/code/ffmpeg-demo-1/local_deps/ffmpeg-n8.1.2-linux-gpl-shared/include
+
+Name: libavutil
+Description: FFmpeg utility library
+Version: 60.26.102
+Requires: 
+Requires.private: 
+Conflicts:
+Libs: -L${libdir}  -lavutil 
+Libs.private: -L/home/hou/code/ffmpeg-demo-1/build/ffmpeg-linux/deps/usr/lib/x86_64-linux-gnu -lva-drm -lva -lm -L/home/hou/code/ffmpeg-demo-1/build/ffmpeg-linux/deps/usr/lib/x86_64-linux-gnu -ldrm -L/home/hou/code/ffmpeg-demo-1/build/ffmpeg-linux/deps/usr/lib/x86_64-linux-gnu -lva -latomic -pthread
+Cflags: -I${includedir}

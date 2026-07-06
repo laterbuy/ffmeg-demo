@@ -1,7 +1,5 @@
 /target
 **/target/
-/local_deps/
-
 # MediaMTX MoQ 自动生成的 TLS 证书（已关闭 moq）
 /auto.crt
 /auto.key
